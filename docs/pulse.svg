@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1280 320" width="1280" height="320" role="img" aria-labelledby="name details">
+  <title id="name">UMC22 Pulse</title>
+  <desc id="details">ASIO for Windows x64, 48 kHz, two inputs and two outputs</desc>
+  <defs>
+    <linearGradient id="base" x2="1" y2=".35">
+      <stop stop-color="#0b1019"/>
+      <stop offset="1" stop-color="#101e2d"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#168eab" stop-opacity=".29"/>
+      <stop offset="1" stop-color="#105a81" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sweep">
+      <stop stop-color="#7eabff" stop-opacity="0"/>
+      <stop offset=".23" stop-color="#799eff"/>
+      <stop offset=".56" stop-color="#55ccff"/>
+      <stop offset=".81" stop-color="#5affa8"/>
+      <stop offset="1" stop-color="#64ffe3" stop-opacity=".25"/>
+    </linearGradient>
+    <linearGradient id="fade">
+      <stop stop-color="white" stop-opacity="0"/>
+      <stop offset=".35" stop-color="white"/>
+      <stop offset="1" stop-color="white" stop-opacity=".65"/>
+    </linearGradient>
+    <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M40 0H0V40" fill="none" stroke="#90c4d6" stroke-opacity=".18"/>
+      <path d="M36 0h8M0 36v8M0 0h4v.5H0V4" stroke="#a9d2dd" stroke-opacity=".3"/>
+    </pattern>
+    <mask id="gridMask"><rect x="520" width="760" height="320" fill="url(#fade)"/></mask>
+    <path id="trace" d="M540 0 C625 0 661 -32 714 0 S790 61 836 0 S915 -145 967 0 S1040 136 1088 0 S1157 -38 1196 0 S1270 14 1310 0"/>
+    <g id="band" fill="none" stroke="url(#sweep)" stroke-width="2.1">
+      <use xlink:href="#trace" transform="translate(-36) scale(1 .26)" opacity=".26"/>
+      <use xlink:href="#trace" transform="translate(-32) scale(1 .33)" opacity=".32"/>
+      <use xlink:href="#trace" transform="translate(-28) scale(1 .42)" opacity=".37"/>
+      <use xlink:href="#trace" transform="translate(-24) scale(1 .51)" opacity=".42"/>
+      <use xlink:href="#trace" transform="translate(-20) scale(1 .6)" opacity=".47"/>
+      <use xlink:href="#trace" transform="translate(-16) scale(1 .7)" opacity=".52"/>
+      <use xlink:href="#trace" transform="translate(-12) scale(1 .8)" opacity=".62"/>
+      <use xlink:href="#trace" transform="translate(-8) scale(1 .9)" opacity=".69"/>
+      <use xlink:href="#trace" transform="translate(-4) scale(1 1)" opacity=".82"/>
+      <use xlink:href="#trace" transform="scale(1 1.1)" stroke-width="3.3"/>
+    </g>
+  </defs>
+  <rect width="1280" height="320" fill="url(#base)"/>
+  <ellipse cx="987" cy="158" rx="475" ry="265" fill="url(#halo)"/>
+  <g mask="url(#gridMask)">
+    <rect x="520" width="760" height="320" fill="url(#grid)"/>
+    <path d="M520 160H1280" stroke="#bce6f6" stroke-opacity=".52" stroke-dasharray="3 7"/>
+  </g>
+  <use xlink:href="#band" transform="translate(255 160) scale(.86 -.69)" opacity=".45"/>
+  <use xlink:href="#band" transform="translate(189 160) scale(.86 1)"/>
+  <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
+    <g stroke="#70f5d6" stroke-width="5.5" stroke-linecap="round">
+      <path d="M69 68v8m10-16v24m10-34v44m10-30v16m10-23v30m10-19v8"/>
+    </g>
+    <text x="146" y="80" fill="#b9cddd" font-size="22" font-weight="600" letter-spacing="3">ASIO  /  WINDOWS x64</text>
+    <text x="60" y="192" fill="#f3f8fc" font-size="100" font-weight="700" letter-spacing="-5">UMC22 <tspan fill="#70f5d6">Pulse</tspan></text>
+    <text x="68" y="258" fill="#b9cddd" font-family="Consolas, monospace" font-size="25">48 kHz<tspan fill="#568394">  /  </tspan>2 IN + 2 OUT<tspan fill="#568394">  /  </tspan>128–2048</text>
+  </g>
+</svg>
