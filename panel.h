@@ -1,0 +1,10 @@
+#define IDD_PANEL          101
+#define IDC_BUFFER_128     201
+#define IDC_BUFFER_256     202
+#define IDC_BUFFER_512     203
+#define IDC_BUFFER_1024    204
+#define IDC_BUFFER_2048    205
+#define IDC_STATUS         206
+#define IDC_LATENCY        207
+#define IDC_DETAILS        208
+#define IDC_INPUTS         209

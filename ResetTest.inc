@@ -48,7 +48,7 @@ int main(){
   assert(!d->disposeBuffers()&&!d->createBuffers(b,2,sizeOfBlock(d),&cb));
   L inLatency,outLatency;
   assert(!d->getLatencies(&inLatency,&outLatency));
-  assert(inLatency==sizeOfBlock(d)+960);
+  assert(inLatency==sizeOfBlock(d)+960+(i>=2?sizeOfBlock(d):0));
   printf("Reset OK %ld\n",sizeOfBlock(d));
  }
  mode=1;applyTest(d,10);assert(changes==1&&wanted==512);
@@ -61,5 +61,6 @@ int main(){
  RegOverridePredefKey(HKEY_CURRENT_USER,nullptr);RegCloseKey(root);RegDeleteTreeW(HKEY_CURRENT_USER,name);
  puts("Apply, Cancel, unchanged, reset, fallback and inputs PASS");
 }
+
 
 

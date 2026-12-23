@@ -9,7 +9,9 @@ using Microsoft::WRL::ComPtr;
 #include <algorithm>
 #include <limits>
 #include <cstdlib>
+#include "panel.h"
 #pragma comment(lib,"advapi32")
+#pragma comment(lib,"gdi32")
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 struct Limiter {
  static constexpr int delay=96;
@@ -79,8 +81,9 @@ class Driver:public IUnknown {
  Limiter lim{};
  std::atomic<unsigned> empty{},miss{},limited{},errors{},events{},minPad{};
  std::atomic<int> extra{0};
- int inputReserve()const{return 960;}
- int target()const{return N<=512?960+extra.load():(N==1024?1920:2880);}
+ std::atomic<unsigned> slowBlocks{};
+ int inputReserve()const{return N>=512?N+960:960;}
+ int target()const{return N<512?960+extra.load():2*N+960;}
  static constexpr auto key=L"Software\\UMC22 Pulse";
  static DWORD config(){
   DWORD v=10,len=sizeof v;
@@ -106,29 +109,7 @@ class Driver:public IUnknown {
   if(notify(resetRequest,0,nullptr,nullptr)==1)return true;
   return !channels&&notify(bufferSizeChange,wanted,nullptr,nullptr)==1;
  }
- static INT_PTR CALLBACK panel(HWND h,UINT m,WPARAM w,LPARAM l){
-  auto d=(Driver*)GetWindowLongPtrW(h,DWLP_USER);
-  if(m==WM_INITDIALOG){
-   auto instance=(Driver*)l;
-   if(!instance->configured){SetDlgItemTextW(h,IDOK,L"Save");SetDlgItemTextW(h,206,L"Offline settings. Use Show ASIO panel inside FL Studio to apply changes to a running session.");}
-   SetWindowLongPtrW(h,DWLP_USER,l);DWORD v=config();
-   CheckRadioButton(h,201,205,201+(v&7));CheckDlgButton(h,209,(v&8)?BST_CHECKED:BST_UNCHECKED);
-   SetTimer(h,1,250,nullptr);return TRUE;
-  }
-  if(m==WM_TIMER&&d&&d->configured){
-   wchar_t s[200];swprintf_s(s,L"%s  |  %d  |  Empty: %u  |  Gaps: %u\nLimited blocks: %u   |   I/O errors: %u",d->directOut?L"BEHRINGER ASIO":L"WASAPI shared",d->N,d->empty.load(),d->miss.load(),d->limited.load(),d->errors.load());
-   SetDlgItemTextW(h,206,s);return TRUE;
-  }
-  if(m==WM_COMMAND&&LOWORD(w)==IDOK){
-   DWORD v=IsDlgButtonChecked(h,209)?8:0;
-   for(int i=0;i<5;i++)if(IsDlgButtonChecked(h,201+i))v|=i;
-   if(RegSetKeyValueW(HKEY_CURRENT_USER,key,L"Profile",REG_DWORD,&v,sizeof v)){
-    MessageBoxW(h,L"Cannot save profile.",L"UMC22",MB_OK);return TRUE;}
-   EndDialog(h,100+v);return TRUE;
-  }
-  if(m==WM_CLOSE||(m==WM_COMMAND&&LOWORD(w)==IDCANCEL)){EndDialog(h,IDCANCEL);return TRUE;}
-  return FALSE;
- }
+#include "Panel.inc"
  void generate(){
   LARGE_INTEGER t,f;QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t);
   ns=(unsigned long long)(double(t.QuadPart)*1e9/f.QuadPart);
@@ -141,6 +122,8 @@ class Driver:public IUnknown {
   }
   for(auto& c:data)std::fill_n(c[flip],N,0.f);
   cb.swap(flip,1);
+  LARGE_INTEGER end;QueryPerformanceCounter(&end);
+  if((end.QuadPart-t.QuadPart)*48000>f.QuadPart*N)slowBlocks++;
   bool reduced=false;
   for(int j=0;j<N;j++){
    lim.process(data[0][flip][j],data[1][flip][j],block[j]);
@@ -149,6 +132,9 @@ class Driver:public IUnknown {
   if(reduced)limited++;
   frames+=N;flip^=1;left=N;
  }
+#ifdef QUEUE_TEST
+ friend struct QueueTest;
+#endif
 #include "Native.inc"
  HRESULT engine(){
   ComPtr<IMMDeviceEnumerator> enumerator;
@@ -175,7 +161,7 @@ class Driver:public IUnknown {
   }
   UINT capacity=0;TRY(out->GetBufferSize(&capacity));
   UINT goal=std::min(capacity,UINT(target()));
-  if(N<=512&&capacity>=1440)goal=1440;
+  if(N<512&&capacity>=1440)goal=1440;
   BYTE*bytes=nullptr;TRY(sink->GetBuffer(goal,&bytes));
   TRY(sink->ReleaseBuffer(goal,AUDCLNT_BUFFERFLAGS_SILENT));
   TRY(out->Start());status=S_OK;SetEvent(ready);
@@ -203,7 +189,7 @@ class Driver:public IUnknown {
     }
    }
    if(w==WAIT_OBJECT_0+2)continue;
-   UINT pad;TRY(out->GetCurrentPadding(&pad));if(N<=512&&capacity>=1440){
+   UINT pad;TRY(out->GetCurrentPadding(&pad));if(N<512&&capacity>=1440){
     // Start with an extra period. Release it after a clean warm-up.
     if(pad<960&&events.load()<24)extra=480;
     if(events.load()>=24&&!extra.load()){
@@ -213,14 +199,14 @@ class Driver:public IUnknown {
    }
    if(pad>=goal)continue;
    UINT count=goal-pad;
-   float staging[2880][2];
+   float staging[2*M+960][2];
    for(UINT off=0;off<count;){
     if(!left)generate();
     int n=std::min(left,int(count-off));
     memcpy(staging+off,block+N-left,n*sizeof(block[0]));
     left-=n;off+=n;
    }
-   TRY(out->GetCurrentPadding(&pad));if(!pad){empty++;if(N<=512&&capacity>=1440){extra=480;goal=1440;}}
+   TRY(out->GetCurrentPadding(&pad));if(!pad){empty++;if(N<512&&capacity>=1440){extra=480;goal=1440;}}
    minPad=std::min(minPad.load(),pad);events++;
    TRY(sink->GetBuffer(count,&bytes));
    memcpy(bytes,staging,count*sizeof(staging[0]));TRY(sink->ReleaseBuffer(count,0));
@@ -231,7 +217,7 @@ class Driver:public IUnknown {
   auto d=(Driver*)arg;DWORD idx=0;
   auto task=AvSetMmThreadCharacteristicsW(L"Pro Audio",&idx);
   HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
-  if(SUCCEEDED(hr)){hr=d->N<=256?d->nativeEngine():E_FAIL;
+  if(SUCCEEDED(hr)){hr=d->nativeEngine();
    if(FAILED(hr)&&d->status==E_PENDING)hr=d->engine();
    CoUninitialize();}
   if(FAILED(hr)){
@@ -249,13 +235,13 @@ public:
  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
  virtual L init(void*){return 1;}
  virtual void getDriverName(char*p){strcpy_s(p,32,"UMC22 Pulse");}
- virtual L getDriverVersion(){return 34;}
+ virtual L getDriverVersion(){return 35;}
  virtual void getErrorMessage(char*p){sprintf_s(p,124,"UMC22 WASAPI %08lx. Check 48 kHz stereo, USB and Windows microphone access for desktop apps.",status.load());}
  virtual L start(){
   if(!configured||thread)return invalid;
   quit=CreateEventW(nullptr,TRUE,FALSE,nullptr);ready=CreateEventW(nullptr,TRUE,FALSE,nullptr);
   directIn=directOut=0;extra=0;frames=ns=0;rd=wr=left=flip=0;primed=false;lim={};status=E_PENDING;
-  positionGaps=discontinuities=shortage=overflows=0;empty=miss=limited=errors=events=0;minPad=UINT_MAX;
+  slowBlocks=positionGaps=discontinuities=shortage=overflows=0;empty=miss=limited=errors=events=0;minPad=UINT_MAX;
   if(quit&&ready)thread=CreateThread(nullptr,0,run,this,0,nullptr);
   if(!thread||WaitForSingleObject(ready,5000)!=WAIT_OBJECT_0||FAILED(status.load())){stop();return fail;}
   if(directOut&&cb.msg&&cb.msg(1,6,nullptr,nullptr))cb.msg(6,0,nullptr,nullptr);
@@ -293,9 +279,9 @@ public:
  }
  virtual L controlPanel(){
   AddRef();
-  const INT_PTR result=DialogBoxParamW((HINSTANCE)&__ImageBase,MAKEINTRESOURCEW(101),GetActiveWindow(),panel,(LPARAM)this);
+  const INT_PTR result=showPanel();
   if(result>=100&&result<=115&&!requestProfile(DWORD(result-100)))
-   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.4",MB_OK|MB_ICONINFORMATION);
+   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.5",MB_OK|MB_ICONINFORMATION);
   Release();return result==-1?fail:0;
  }
  virtual L future(L s,void*p){if(s==0x554d4303&&p){auto v=(unsigned*)p;v[0]=discontinuities;v[1]=shortage;v[2]=overflows;v[3]=positionGaps;return 0;}if(s!=0x554d4301||!p)return -1001;auto v=(unsigned*)p;v[0]=events;v[1]=minPad;v[2]=empty;v[3]=errors;v[4]=miss;return 0;}
@@ -386,4 +372,8 @@ int main(int argc,char**argv){
 
 
 
+
+#ifdef QUEUE_TEST
+#include "QueueTest.inc"
+#endif
 

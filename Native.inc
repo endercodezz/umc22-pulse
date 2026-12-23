@@ -1,5 +1,5 @@
  // Behringer's callback only copies samples. Keep plug-ins on the Pulse
- // thread so a 256-frame mix need not finish in one 48-frame USB tick.
+ // thread so a full mix block need not finish in one 48-frame USB tick.
  inline static std::atomic<Driver*> owner{nullptr};
  Buf hw[4]{};
  L packet=0;
@@ -45,6 +45,25 @@
   else{miss++;overflows++;}
   events++;SetEvent(wake);
  }
+ // One block to collect input, then two block periods for the mix
+ // on large profiles. Preserve the existing vocal profiles.
+ unsigned initialLead()const{
+  return N+packet+(N>=512?2*N:std::max(N,192));
+ }
+ bool mixNative(bool recording){
+    unsigned r=consumed.load(),o=produced.load();
+    if(o-sent.load()>R-N)return false;
+    if(recording){
+     for(int j=0;j<N;j++,wr++)for(int k=0;k<2;k++)fifo[wr%R][k]=incoming[(r+j)%R][k];
+     primed=true;
+    }
+    consumed=r+N;
+    generate();
+    for(int j=0;j<N;j++)for(int k=0;k<2;k++)outgoing[(o+j)%R][k]=block[j][k];
+    produced=o+N;
+    minPad=std::min(minPad.load(),o-sent.load());
+    return true;
+ }
  HRESULT nativeEngine(){
   Driver* expected=nullptr;
   if(!owner.compare_exchange_strong(expected,this))return E_FAIL;
@@ -56,7 +75,7 @@
   TRY(CoCreateInstance(g,nullptr,CLSCTX_INPROC_SERVER,g,(void**)device.GetAddressOf()));
   if(!device->init(nullptr))return E_FAIL;
   double rate=0;L a,b,s;
-  if(device->rate(&rate)||rate!=48000||device->sizes(&a,&b,&packet,&s)||packet<=0||packet>256)return E_FAIL;
+  if(device->rate(&rate)||rate!=48000||device->sizes(&a,&b,&packet,&s)||packet<=0||packet>std::max(N,256))return E_FAIL;
   const bool recording=inputs&&(used[0]||used[1]);
   int count=recording?4:2;
   for(int i=0;i<count;i++){
@@ -69,7 +88,7 @@
   if(device->create(hw,count,packet,&callbacks))return E_FAIL;
   struct Buffers{Hardware*h;~Buffers(){h->dispose();}} cleanup{device.Get()};
   if(device->latency(&a,&b))return E_FAIL;
-  unsigned lead=N+std::max(N,192)+packet;
+  unsigned lead=initialLead();
   received=consumed=sent=0;produced=lead;
   memset(outgoing,0,lead*sizeof(outgoing[0]));
   directIn=a+N;directOut=b+lead-N+Limiter::delay;
@@ -91,17 +110,7 @@
    if(w==WAIT_OBJECT_0)break;
    if(w!=WAIT_OBJECT_0+1||resetNeeded){result=E_FAIL;break;}
    while(received.load()-consumed.load()>=unsigned(N)){
-    unsigned r=consumed.load(),o=produced.load();
-    if(o-sent.load()>R-N){result=E_FAIL;break;}
-    if(recording){
-     for(int j=0;j<N;j++,wr++)for(int k=0;k<2;k++)fifo[wr%R][k]=incoming[(r+j)%R][k];
-     primed=true;
-    }
-    consumed=r+N;
-    generate();
-    for(int j=0;j<N;j++)for(int k=0;k<2;k++)outgoing[(o+j)%R][k]=block[j][k];
-    produced=o+N;
-    minPad=std::min(minPad.load(),o-sent.load());
+    if(!mixNative(recording)){result=E_FAIL;break;}
     if(WaitForSingleObject(quit,0)==WAIT_OBJECT_0)break;
    }
    if(FAILED(result))break;
@@ -110,6 +119,7 @@
   device->stop();
   return result;
  }
+
 
 
 
