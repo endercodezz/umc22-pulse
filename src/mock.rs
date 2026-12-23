@@ -1,5 +1,6 @@
 //! In-process ASIO device for start/stop and callback lifetime tests.
-use crate::engine::{Event, BUSY, PENDING, TIMEOUT};
+use crate::engine::{Event, BUSY, PENDING, RESETTING, TIMEOUT};
+use crate::reset::UMC22_TEST_HOLD;
 use crate::{asio::*, API};
 use std::{
     sync::{
@@ -405,6 +406,34 @@ fn no_reset_after_release() {
         barrier.go.signal();
         until("module is free", || crate::DllCanUnloadNow() == 0);
         assert_eq!(RESETS.load(SeqCst), 0, "reset after release");
+    }
+}
+#[test]
+fn stop_waits_for_claimed_reset() {
+    let _serial = serial();
+    unsafe {
+        UMC22_TEST_HOLD.store(1, SeqCst);
+        let p = start_failing(defer);
+        let phase = {
+            let state = crate::object(p).state.lock().unwrap();
+            state.worker.as_ref().unwrap().phase.clone()
+        };
+        until("reset is claimed", || phase.load(SeqCst) == RESETTING);
+        // The worker is preempted right before the call. The host is not inside
+        // the handler, so stop() must outlast its usual limit.
+        let addr = p as usize;
+        let stopper = thread::spawn(move || (API.stop)(addr as Ptr));
+        thread::sleep(Duration::from_millis(crate::GRACE_MS as u64 + 500));
+        let returned = stopper.is_finished();
+        let resets = RESETS.load(SeqCst);
+        UMC22_TEST_HOLD.store(0, SeqCst);
+        assert_eq!(stopper.join().unwrap(), 0);
+        assert!(!returned, "stop returned before the call");
+        assert_eq!(resets, 0);
+        assert_eq!((API.dispose)(p), 0);
+        assert_eq!((API.release)(p), 0);
+        until("module is free", || crate::DllCanUnloadNow() == 0);
+        assert_eq!(RESETS.load(SeqCst), 1);
     }
 }
 #[test]

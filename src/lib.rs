@@ -4,6 +4,7 @@ mod engine;
 mod native;
 pub use native::check_queues;
 mod panel;
+mod reset;
 mod wasapi;
 use asio::*;
 use engine::*;
@@ -111,6 +112,7 @@ impl Worker {
         matches!(self.phase.load(Acquire), ENDED | RESETTING)
     }
     /// On return the worker has exited or can make no new calls to the host.
+    /// At most, the host is still inside a reset request that it has received.
     /// `grace` limits the wait for a startup or a reset request in progress.
     /// The host may handle that request by waiting for the caller of stop().
     fn stop(self, grace: u32) {
@@ -121,9 +123,14 @@ impl Worker {
             self.stats.fail(ABORTED);
             self.ready.signal();
         }
-        let exited = !self.current()
-            && (phase == ONLINE
-                || unsafe { WaitForSingleObject(self.handle.as_raw_handle(), grace) } == 0);
+        let thread = self.handle.as_raw_handle();
+        let wait = |ms| unsafe { WaitForSingleObject(thread, ms) } == 0;
+        let mut exited = !self.current() && (phase == ONLINE || wait(grace));
+        // Detach only from a handler that has begun, never from a call to come.
+        while !exited && phase == RESETTING && !self.current() && unsafe { reset::pending(thread) }
+        {
+            exited = wait(1);
+        }
         if exited {
             let _ = self.handle.join();
         } else {

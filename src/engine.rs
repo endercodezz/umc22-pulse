@@ -330,12 +330,7 @@ impl Engine {
                 #[cfg(test)]
                 crate::mock::pause(crate::mock::Point::Ended);
                 if let Some(msg) = self.buffers.cb.msg {
-                    // Keep the claim next to the call. From here on stop() treats
-                    // the handler as entered: it cannot tell a handler that waits
-                    // for the caller of stop() from one about to run.
-                    if self.advance(ENDED, RESETTING) {
-                        msg(3, 0, null_mut(), null_mut());
-                    }
+                    crate::reset::request(&self.phase, msg);
                 }
             }
         }
