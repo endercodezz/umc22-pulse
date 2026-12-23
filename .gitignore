@@ -20,3 +20,4 @@ Release/
 *.zip
 Thumbs.db
 Desktop.ini
+/target/

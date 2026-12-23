@@ -5,8 +5,8 @@
 <p align="center"><strong>Первый нормальный драйвер для моей Behringer UMC22.</strong></p>
 
 <p align="center">
-  <strong><a href="https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip">Скачать 3.5 для Windows x64</a></strong> ·
-  <a href="https://github.com/timrogoz5-afk/umc22-pulse/releases/tag/v3.5">Что нового</a> ·
+  <strong>4.0 · Rust · Windows x64</strong> ·
+  <a href="CHANGELOG.md">Что нового</a> ·
   <a href="docs/README.en.md">English</a> ·
   <a href="https://github.com/timrogoz5-afk/umc22-pulse/issues/new/choose">Сообщить о проблеме</a>
 </p>
@@ -16,12 +16,12 @@
 ## Как начать
 
 1. Подключите UMC22 и оставьте установленным **Behringer USB WDM 2.8.40**. Для прямого подключения Pulse использует штатный **BEHRINGER USB AUDIO**. Выставьте на нём **48 кГц**.
-2. Скачайте [готовый ZIP](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) и распакуйте его целиком. В архиве GitHub *Source code* есть только исходники.
+2. Распакуйте пакет `UMC22-Pulse-4.0-win-x64.zip` или [соберите DLL](#разработка). Версия 4.0 заменяет установленную копию Pulse. Для возврата сохраните [пакет 3.5](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) и запустите его `Install.cmd` при закрытой FL Studio.
 3. Сохраните проект и закройте FL Studio. Запустите `Install.cmd` **от имени администратора**. Скрипт копирует неподписанную DLL в `Program Files\UMC22 Pulse` и регистрирует её для всех пользователей.
 4. Откройте FL Studio x64 → **F10 → Audio**. Выберите **UMC22 Pulse** и **48000 Hz**. В **Show ASIO panel** выберите **256**, включите **MIC/LINE + Instrument** и нажмите **Apply**.
 
 > [!IMPORTANT]
-> Pulse работает только на **48 кГц**. Если штатный ASIO недоступен при запуске, Pulse пробует **WASAPI shared**. В версии 3.5 идентификаторы устройств Windows заданы в коде. На другом ПК или после смены USB-порта резервный режим может не запуститься. [Как проверить идентификаторы](docs/technical.md#wasapi)
+> Pulse работает только на **48 кГц**. Если штатный ASIO недоступен при запуске, Pulse пробует **WASAPI shared**. Версия 4.0 ищет активные устройства Behringer по имени. [Как работает выбор устройства](docs/technical.md#wasapi)
 
 ## Какой буфер выбрать
 
@@ -37,7 +37,7 @@
   <img src="docs/panel.png" width="415" alt="Панель UMC22 Pulse 3.5 с включёнными входами и буфером 256 сэмплов">
 </p>
 
-Вне FL Studio панель открывается через `Settings.cmd`. В режиме **Offline** изменения вступят в силу при следующем запуске драйвера. Поле **Buffer duration** показывает длительность одного блока. При 256 сэмплах это 5,33 мс. В работающем проекте видны режим подключения, расчётная задержка на входе и выходе, а также [счётчики ошибок](docs/technical.md#counters).
+На снимке показана панель 3.5. В 4.0 счётчик I/O errors вынесен на отдельную строку. Вне FL Studio панель открывается через `Settings.cmd`. В режиме **Offline** изменения вступят в силу при следующем запуске драйвера. Поле **Buffer duration** показывает длительность одного блока. При 256 сэмплах это 5,33 мс. В работающем проекте видны режим подключения, расчётная задержка на входе и выходе, а также [счётчики ошибок](docs/technical.md#counters).
 
 ## Как записать вокал в FL Studio
 
@@ -57,6 +57,6 @@
 
 ## Разработка
 
-Для сборки нужны **Visual Studio 2022 Build Tools** с C++ x64 и **Windows SDK**. Запустите `.\build.cmd` из корня проекта. Скрипт собирает DLL и утилиты, проверяет панель и очереди. Установленная копия остаётся без изменений.
+Для сборки нужны **Rust stable x86_64-pc-windows-msvc**, **Visual Studio 2022 Build Tools** с C++ x64 и **Windows SDK**. Запустите `.\build.cmd` из корня проекта. Скрипт собирает DLL и утилиты, проверяет панель и очереди. Установленная копия остаётся без изменений.
 
 [Устройство драйвера и тесты](docs/technical.md) · [История версий](CHANGELOG.md) · [Все релизы](https://github.com/timrogoz5-afk/umc22-pulse/releases)

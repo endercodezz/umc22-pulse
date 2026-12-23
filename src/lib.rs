@@ -1,0 +1,485 @@
+//! UMC22 Pulse ASIO COM server for Windows x64.
+pub mod asio;
+mod engine;
+mod native;
+pub use native::check_queues;
+mod panel;
+mod wasapi;
+use asio::*;
+use engine::*;
+use std::{
+    ptr::null_mut,
+    sync::{
+        atomic::{AtomicU32, Ordering::*},
+        Arc, Mutex,
+    },
+    thread::{self, JoinHandle},
+};
+use windows::core::GUID;
+use windows_sys::Win32::Foundation::{
+    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER,
+};
+
+const BAD: i32 = -997;
+const INVALID: i32 = -998;
+const FAILED: i32 = -1000;
+const UNSUPPORTED: i32 = -1001;
+static OBJECTS: AtomicU32 = AtomicU32::new(0);
+static FACTORY_API: Factory = Factory {
+    query,
+    add,
+    release,
+    create: instance,
+    lock,
+};
+static API: Asio = Asio {
+    query,
+    add,
+    release,
+    init,
+    name,
+    version,
+    error,
+    start,
+    stop,
+    channels,
+    latency,
+    sizes,
+    can_rate,
+    rate,
+    set_rate: can_rate,
+    clocks,
+    clock,
+    position,
+    channel,
+    create,
+    dispose,
+    panel: control,
+    future,
+    output_ready,
+};
+
+struct Worker {
+    quit: Arc<Event>,
+    handle: JoinHandle<()>,
+}
+impl Worker {
+    fn stop(self) {
+        self.quit.signal();
+        if self.handle.thread().id() != thread::current().id() {
+            let _ = self.handle.join();
+        }
+    }
+}
+struct State {
+    preferred: u32,
+    inputs: bool,
+    buffers: Option<Arc<Buffers>>,
+    stats: Arc<Stats>,
+    worker: Option<Worker>,
+    stopping: bool,
+}
+impl State {
+    fn size(&self) -> usize {
+        self.buffers
+            .as_ref()
+            .map_or(128 << (self.preferred & 7), |b| b.n)
+    }
+    fn latency(&self) -> (i32, i32) {
+        self.stats.latency(self.size(), self.inputs)
+    }
+    fn clear(&mut self) {
+        self.buffers = None;
+        self.inputs = self.preferred & 8 != 0;
+        self.stats = Arc::default();
+    }
+}
+#[repr(C)]
+struct Object {
+    table: *const (),
+    refs: AtomicU32,
+    factory: bool,
+    state: Mutex<State>,
+}
+impl Object {
+    fn alloc(factory: bool) -> Ptr {
+        OBJECTS.fetch_add(1, SeqCst);
+        let preferred = if factory { 10 } else { panel::profile() };
+        let table = if factory {
+            std::ptr::from_ref(&FACTORY_API).cast()
+        } else {
+            std::ptr::from_ref(&API).cast()
+        };
+        Box::into_raw(Box::new(Self {
+            table,
+            refs: 1.into(),
+            factory,
+            state: Mutex::new(State {
+                preferred,
+                inputs: preferred & 8 != 0,
+                buffers: None,
+                stats: Arc::default(),
+                worker: None,
+                stopping: false,
+            }),
+        }))
+        .cast()
+    }
+    fn apply(&self, v: u32) -> bool {
+        // Publish preference before calling the host. A synchronous reset can
+        // immediately dispose and recreate buffers, so never hold the mutex here.
+        let wanted = 128 << (v & 7);
+        let (notify, changed) = {
+            let mut s = self.state.lock().unwrap();
+            s.preferred = v;
+            let Some(buf) = &s.buffers else {
+                s.inputs = v & 8 != 0;
+                return true;
+            };
+            let changed = s.inputs != (v & 8 != 0);
+            if !changed && buf.n == wanted {
+                return true;
+            }
+            (buf.cb.msg, changed)
+        };
+        let Some(msg) = notify else { return false };
+        unsafe {
+            msg(3, 0, null_mut(), null_mut()) == 1
+                || (!changed && msg(4, wanted as i32, null_mut(), null_mut()) == 1)
+        }
+    }
+}
+impl Drop for Object {
+    fn drop(&mut self) {
+        if let Some(worker) = self.state.get_mut().unwrap().worker.take() {
+            worker.stop();
+        }
+        OBJECTS.fetch_sub(1, SeqCst);
+    }
+}
+// ASIO/COM callers hold a live reference throughout every method and
+// provide writable output parameters of the sizes specified by the ABI.
+unsafe fn object<'a>(p: Ptr) -> &'a Object {
+    &*p.cast::<Object>()
+}
+unsafe extern "system" fn query(p: Ptr, id: *const GUID, out: *mut Ptr) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if id.is_null() {
+        return E_POINTER;
+    }
+    let iid = if object(p).factory { FACTORY } else { ID };
+    if *id != iid && *id != UNKNOWN {
+        return E_NOINTERFACE;
+    }
+    add(p);
+    *out = p;
+    0
+}
+unsafe extern "system" fn add(p: Ptr) -> u32 {
+    object(p).refs.fetch_add(1, Relaxed) + 1
+}
+unsafe extern "system" fn release(p: Ptr) -> u32 {
+    let n = object(p).refs.fetch_sub(1, AcqRel) - 1;
+    if n == 0 {
+        drop(Box::from_raw(p.cast::<Object>()));
+    }
+    n
+}
+unsafe extern "system" fn lock(_: Ptr, on: i32) -> i32 {
+    if on != 0 {
+        OBJECTS.fetch_add(1, SeqCst);
+    } else {
+        OBJECTS.fetch_sub(1, SeqCst);
+    }
+    0
+}
+unsafe extern "system" fn instance(_: Ptr, outer: Ptr, id: *const GUID, out: *mut Ptr) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if !outer.is_null() {
+        return CLASS_E_NOAGGREGATION;
+    }
+    let p = Object::alloc(false);
+    let hr = query(p, id, out);
+    release(p);
+    hr
+}
+#[no_mangle]
+unsafe extern "system" fn DllGetClassObject(
+    class: *const GUID,
+    id: *const GUID,
+    out: *mut Ptr,
+) -> i32 {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    *out = null_mut();
+    if class.is_null() || *class != ID {
+        return CLASS_E_CLASSNOTAVAILABLE;
+    }
+    let p = Object::alloc(true);
+    let hr = query(p, id, out);
+    release(p);
+    hr
+}
+#[no_mangle]
+extern "system" fn DllCanUnloadNow() -> i32 {
+    (OBJECTS.load(SeqCst) != 0).into()
+}
+unsafe extern "system" fn init(_: Ptr, _: Ptr) -> i32 {
+    1
+}
+unsafe extern "system" fn name(_: Ptr, out: *mut u8) {
+    if !out.is_null() {
+        c"UMC22 Pulse".as_ptr().cast::<u8>().copy_to(out, 12);
+    }
+}
+unsafe extern "system" fn version(_: Ptr) -> i32 {
+    40
+}
+unsafe extern "system" fn error(p: Ptr, out: *mut u8) {
+    if out.is_null() {
+        return;
+    }
+    let code = object(p).state.lock().unwrap().stats.status.load(Relaxed);
+    let text=format!("UMC22 Pulse {code:08X}. Check 48 kHz stereo, USB, device availability and Windows microphone access.\0");
+    text.as_ptr().copy_to(out, text.len());
+}
+unsafe extern "system" fn start(p: Ptr) -> i32 {
+    let (ready, stats, notify) = {
+        let mut s = object(p).state.lock().unwrap();
+        if s.worker.is_some() || s.stopping {
+            return INVALID;
+        }
+        let Some(buf) = s.buffers.clone() else {
+            return INVALID;
+        };
+        let (Ok(quit), Ok(ready)) = (Event::new(true), Event::new(true)) else {
+            return FAILED;
+        };
+        let (quit, ready) = (Arc::new(quit), Arc::new(ready));
+        let stats = Arc::<Stats>::default();
+        stats.minimum.store(u32::MAX, Relaxed);
+        stats.status.store(PENDING, Relaxed);
+        let notify = buf.cb.msg;
+        let engine = Engine::new(buf, stats.clone(), quit.clone(), ready.clone());
+        let Ok(handle) = thread::Builder::new()
+            .name("Pulse".into())
+            .spawn(move || engine.run())
+        else {
+            return FAILED;
+        };
+        s.stats = stats.clone();
+        s.worker = Some(Worker { quit, handle });
+        (ready, stats, notify)
+    };
+    if !ready.wait(5000) || stats.status.load(Relaxed) != 0 {
+        stop(p);
+        return FAILED;
+    }
+    if stats.direct_out.load(Relaxed) != 0 {
+        if let Some(msg) = notify {
+            if msg(1, 6, null_mut(), null_mut()) != 0 {
+                msg(6, 0, null_mut(), null_mut());
+            }
+        }
+    }
+    0
+}
+unsafe fn halt(p: Ptr, clear: bool) -> i32 {
+    let d = object(p);
+    let mut s = d.state.lock().unwrap();
+    if s.stopping {
+        return INVALID;
+    }
+    if let Some(worker) = s.worker.take() {
+        if worker.handle.thread().id() == thread::current().id() {
+            s.worker = Some(worker);
+            return INVALID;
+        }
+        s.stopping = true;
+        drop(s);
+        worker.stop();
+        s = d.state.lock().unwrap();
+        s.stopping = false;
+    }
+    if clear {
+        s.clear();
+    }
+    0
+}
+unsafe extern "system" fn stop(p: Ptr) -> i32 {
+    halt(p, false)
+}
+unsafe extern "system" fn dispose(p: Ptr) -> i32 {
+    halt(p, true)
+}
+unsafe extern "system" fn channels(p: Ptr, a: *mut i32, b: *mut i32) -> i32 {
+    if a.is_null() || b.is_null() {
+        return BAD;
+    }
+    *a = if object(p).state.lock().unwrap().inputs {
+        2
+    } else {
+        0
+    };
+    *b = 2;
+    0
+}
+unsafe extern "system" fn latency(p: Ptr, a: *mut i32, b: *mut i32) -> i32 {
+    if a.is_null() || b.is_null() {
+        return BAD;
+    }
+    (*a, *b) = object(p).state.lock().unwrap().latency();
+    0
+}
+unsafe extern "system" fn sizes(p: Ptr, a: *mut i32, b: *mut i32, c: *mut i32, d: *mut i32) -> i32 {
+    if [a, b, c, d].iter().any(|x| x.is_null()) {
+        return BAD;
+    }
+    let n = 128 << (object(p).state.lock().unwrap().preferred & 7);
+    *a = n;
+    *b = n;
+    *c = n;
+    *d = 0;
+    0
+}
+unsafe extern "system" fn can_rate(_: Ptr, hz: f64) -> i32 {
+    if hz == 48000. {
+        0
+    } else {
+        -995
+    }
+}
+unsafe extern "system" fn rate(_: Ptr, hz: *mut f64) -> i32 {
+    if hz.is_null() {
+        return BAD;
+    }
+    *hz = 48000.;
+    0
+}
+unsafe extern "system" fn clocks(_: Ptr, c: *mut Clock, n: *mut i32) -> i32 {
+    if c.is_null() || n.is_null() || *n < 1 {
+        return BAD;
+    }
+    *n = 1;
+    let mut name = [0; 32];
+    name[..8].copy_from_slice(b"Internal");
+    *c = Clock {
+        index: 0,
+        channel: -1,
+        group: -1,
+        current: 1,
+        name,
+    };
+    0
+}
+unsafe extern "system" fn clock(_: Ptr, i: i32) -> i32 {
+    if i == 0 {
+        0
+    } else {
+        BAD
+    }
+}
+unsafe extern "system" fn position(p: Ptr, a: *mut Stamp, b: *mut Stamp) -> i32 {
+    if a.is_null() || b.is_null() {
+        return BAD;
+    }
+    let s = object(p).state.lock().unwrap();
+    *a = s.stats.frames.load(Relaxed).into();
+    *b = s.stats.ns.load(Relaxed).into();
+    0
+}
+fn index(ch: i32, input: i32, enabled: bool) -> Option<usize> {
+    if !(0..2).contains(&ch) || input != 0 && !enabled {
+        return None;
+    }
+    Some(ch as usize + if input != 0 { 2 } else { 0 })
+}
+unsafe extern "system" fn channel(p: Ptr, c: *mut Channel) -> i32 {
+    let Some(c) = c.as_mut() else { return BAD };
+    let s = object(p).state.lock().unwrap();
+    let Some(i) = index(c.ch, c.input, s.inputs) else {
+        return BAD;
+    };
+    c.active = s.buffers.as_ref().is_some_and(|b| b.used[i]).into();
+    c.kind = 19;
+    c.group = 0;
+    let name = [
+        "UMC22 L",
+        "UMC22 R",
+        "Vocal 1 - MIC LINE",
+        "Instrument 2 - INST",
+    ][i];
+    c.name = [0; 32];
+    c.name[..name.len()].copy_from_slice(name.as_bytes());
+    0
+}
+unsafe extern "system" fn create(
+    p: Ptr,
+    data: *mut Buffer,
+    count: i32,
+    n: i32,
+    cb: *const Callbacks,
+) -> i32 {
+    let mut s = object(p).state.lock().unwrap();
+    if s.buffers.is_some()
+        || data.is_null()
+        || cb.is_null()
+        || { (*cb).swap }.is_none()
+        || !(1..=4).contains(&count)
+        || !matches!(n, 128 | 256 | 512 | 1024 | 2048)
+    {
+        return BAD;
+    }
+    let list = std::slice::from_raw_parts_mut(data, count as usize);
+    let mut buf = Buffers::new(n as usize, *cb);
+    let mut indices = [0; 4];
+    for (b, i) in list.iter().zip(&mut indices) {
+        let Some(k) = index(b.ch, b.input, s.inputs) else {
+            return BAD;
+        };
+        if buf.used[k] {
+            return BAD;
+        }
+        buf.used[k] = true;
+        *i = k;
+    }
+    for (b, i) in list.iter_mut().zip(indices) {
+        b.data = [buf.plane(i, 0).cast(), buf.plane(i, 1).cast()];
+    }
+    s.buffers = Some(Arc::new(buf));
+    0
+}
+unsafe extern "system" fn control(p: Ptr) -> i32 {
+    add(p);
+    let result = panel::show(object(p));
+    release(p);
+    result
+}
+unsafe extern "system" fn future(p: Ptr, code: i32, out: Ptr) -> i32 {
+    if out.is_null() {
+        return UNSUPPORTED;
+    }
+    let s = object(p).state.lock().unwrap();
+    let t = &s.stats;
+    let list: &[&AtomicU32] = match code {
+        0x554d4301 => &[&t.events, &t.minimum, &t.empty, &t.errors, &t.gaps],
+        0x554d4303 => &[&t.discontinuities, &t.shortages, &t.overflows, &t.jumps],
+        _ => return UNSUPPORTED,
+    };
+    for (i, x) in list.iter().enumerate() {
+        out.cast::<u32>().add(i).write_unaligned(x.load(Relaxed));
+    }
+    0
+}
+unsafe extern "system" fn output_ready(_: Ptr) -> i32 {
+    UNSUPPORTED
+}
+#[cfg(test)]
+mod mock;
