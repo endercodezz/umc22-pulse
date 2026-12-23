@@ -6,6 +6,7 @@
 
 <p align="center">
   <strong>4.0 · Rust · Windows x64</strong> ·
+  <a href="https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v4.0/UMC22-Pulse-4.0-win-x64.zip">Скачать для Windows x64</a> ·
   <a href="CHANGELOG.md">Что нового</a> ·
   <a href="docs/README.en.md">English</a> ·
   <a href="https://github.com/timrogoz5-afk/umc22-pulse/issues/new/choose">Сообщить о проблеме</a>

@@ -1,6 +1,6 @@
 # История версий
 
-[Установка](README.md) · [Диагностика](docs/technical.md) · [Теги](https://github.com/timrogoz5-afk/umc22-pulse/tags)
+[English](docs/CHANGELOG.en.md) · [Установка](README.md) · [Диагностика](docs/technical.md) · [Теги](https://github.com/timrogoz5-afk/umc22-pulse/tags)
 
 ## 4.0.0
 
