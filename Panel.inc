@@ -3,6 +3,20 @@
  static constexpr COLORREF panelBg=RGB(37,37,37),panelText=RGB(220,220,220);
  static constexpr COLORREF panelAccent=RGB(128,173,201);
 
+ static void panelCaption(HWND h){
+  // Use the system caption and its standard hit testing. Older versions of
+  // Windows simply ignore the unsupported window attributes.
+  HMODULE dwm=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if(!dwm)return;
+  auto setAttribute=(decltype(&DwmSetWindowAttribute))GetProcAddress(dwm,"DwmSetWindowAttribute");
+  if(setAttribute){
+   BOOL dark=TRUE;
+   DWM_WINDOW_CORNER_PREFERENCE corners=DWMWCP_ROUNDSMALL;
+   setAttribute(h,DWMWA_USE_IMMERSIVE_DARK_MODE,&dark,sizeof dark);
+   setAttribute(h,DWMWA_WINDOW_CORNER_PREFERENCE,&corners,sizeof corners);
+  }
+  FreeLibrary(dwm);
+ }
  static HBRUSH panelBrush(HDC dc,COLORREF color){
   SetDCBrushColor(dc,color);
   return (HBRUSH)GetStockObject(DC_BRUSH);
@@ -28,7 +42,7 @@
    FillRect(dc,&box,panelBrush(dc,face));
    FrameRect(dc,&box,panelBrush(dc,edge));
    if(selected){
-    HPEN pen=CreatePen(PS_SOLID,std::max(1,side/7),RGB(215,237,250));
+    HPEN pen=CreatePen(PS_SOLID,MulDiv(side,2,13),RGB(215,237,250));
     auto old=SelectObject(dc,pen);
     POINT tick[]={{side/5,y+side/2},{side*2/5,y+side*7/10},{side*4/5,y+side*3/10}};
     Polyline(dc,tick,3);
@@ -80,7 +94,7 @@
   double rate;getSampleRate(&rate);
   wchar_t s[160];
   if(!configured){
-   panelTextIfChanged(h,IDC_STATUS,L"Offline");
+   panelTextIfChanged(h,IDC_STATUS,L"Offline   /   Next session");
    // A selected buffer period is not a measurement of device latency.
    swprintf_s(s,L"Buffer duration   %.2f ms",(128<<(panelProfile(h)&7))*1000.0/rate);
    panelTextIfChanged(h,IDC_LATENCY,s);
@@ -105,6 +119,7 @@
   switch(m){
    case WM_INITDIALOG:{
     SetWindowLongPtrW(h,DWLP_USER,l);
+    panelCaption(h);
     for(int id:{IDC_BUFFER_128,IDC_BUFFER_256,IDC_BUFFER_512,IDC_BUFFER_1024,
                 IDC_BUFFER_2048,IDC_INPUTS,IDOK,IDCANCEL}){
      HWND b=GetDlgItem(h,id);
@@ -120,7 +135,9 @@
    case WM_CTLCOLORDLG:
    case WM_CTLCOLORSTATIC:{
     HDC dc=(HDC)w;
-    SetTextColor(dc,GetDlgCtrlID((HWND)l)==IDC_DETAILS?RGB(180,180,180):panelText);
+    int id=GetDlgCtrlID((HWND)l);
+    bool secondary=id==IDC_DETAILS||(id>=IDC_RATE_LABEL&&id<=IDC_LOOKAHEAD_LABEL);
+    SetTextColor(dc,secondary?RGB(187,187,187):panelText);
     SetBkColor(dc,panelBg);
     return (INT_PTR)panelBrush(dc,panelBg);
    }

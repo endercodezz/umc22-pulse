@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <dwmapi.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <wrl/client.h>

@@ -8,3 +8,7 @@
 #define IDC_LATENCY        207
 #define IDC_DETAILS        208
 #define IDC_INPUTS         209
+#define IDC_RATE_LABEL     210
+#define IDC_CHANNELS_LABEL 211
+#define IDC_THRESHOLD_LABEL 212
+#define IDC_LOOKAHEAD_LABEL 213
