@@ -78,6 +78,7 @@ class Driver:public IUnknown {
  Limiter lim{};
  std::atomic<unsigned> empty{},miss{},limited{},errors{},events{},minPad{};
  std::atomic<int> extra{0};
+ int inputReserve()const{return N<=256?480:960;}
  int target()const{return N<=512?960+extra.load():(N==1024?1920:2880);}
  static constexpr auto key=L"Software\\UMC22 Pulse";
  static DWORD config(){
@@ -131,7 +132,7 @@ class Driver:public IUnknown {
   LARGE_INTEGER t,f;QueryPerformanceFrequency(&f);QueryPerformanceCounter(&t);
   ns=(unsigned long long)(double(t.QuadPart)*1e9/f.QuadPart);
   if(inputs&&(used[0]||used[1])){
-   if(!primed && wr-rd>=unsigned(N+960))primed=true;
+   if(!primed && wr-rd>=unsigned(N+inputReserve()))primed=true;
    bool valid=primed && wr-rd>=unsigned(N);
    for(int k=0;k<2;k++)for(int j=0;j<N;j++)capture[k][flip][j]=valid?fifo[(rd+j)%R][k]:0;
    if(valid)rd+=N;
@@ -240,7 +241,7 @@ public:
  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
  virtual L init(void*){return 1;}
  virtual void getDriverName(char*p){strcpy_s(p,32,"UMC22 Pulse");}
- virtual L getDriverVersion(){return 32;}
+ virtual L getDriverVersion(){return 33;}
  virtual void getErrorMessage(char*p){sprintf_s(p,124,"UMC22 WASAPI %08lx. Check 48 kHz stereo, USB and Windows microphone access for desktop apps.",status.load());}
  virtual L start(){
   if(!configured||thread)return invalid;
@@ -256,7 +257,7 @@ public:
   if(ready)CloseHandle(ready);if(quit)CloseHandle(quit);ready=quit=nullptr;return 0;
  }
  virtual L getChannels(L*a,L*b){*a=inputs?2:0;*b=2;return 0;}
- virtual L getLatencies(L*a,L*b){*a=inputs?N+960:0;*b=target()+Limiter::delay+N/2;return 0;}
+ virtual L getLatencies(L*a,L*b){*a=inputs?N+inputReserve():0;*b=target()+Limiter::delay+N/2;return 0;}
  virtual L getBufferSize(L*a,L*b,L*c,L*d){*a=*b=*c=128<<(preferred.load()&7);*d=0;return 0;}
  virtual L canSampleRate(double r){return r==48000?0:-995;}
  virtual L getSampleRate(double*r){*r=48000;return 0;}
@@ -285,7 +286,7 @@ public:
   AddRef();
   const INT_PTR result=DialogBoxParamW((HINSTANCE)&__ImageBase,MAKEINTRESOURCEW(101),GetActiveWindow(),panel,(LPARAM)this);
   if(result>=100&&result<=115&&!requestProfile(DWORD(result-100)))
-   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.2",MB_OK|MB_ICONINFORMATION);
+   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.3",MB_OK|MB_ICONINFORMATION);
   Release();return result==-1?fail:0;
  }
  virtual L future(L s,void*p){if(s==0x554d4303&&p){auto v=(unsigned*)p;v[0]=discontinuities;v[1]=shortage;v[2]=overflows;v[3]=positionGaps;return 0;}if(s!=0x554d4301||!p)return -1001;auto v=(unsigned*)p;v[0]=events;v[1]=minPad;v[2]=empty;v[3]=errors;v[4]=miss;return 0;}
@@ -326,14 +327,15 @@ int main(int argc,char**argv){
  auto entry=(decltype(&DllGetClassObject))GetProcAddress(m,"DllGetClassObject");
  int result=0;
  bool load=argc>1&&!strcmp(argv[1],"load");
+ bool smallInputs=argc>1&&!strcmp(argv[1],"small-inputs");
  bool profiles=load||argc>1&&!strcmp(argv[1],"profiles");
- for(int i=0;i<(load?3:profiles?5:1);i++){
+ for(int i=0;i<(smallInputs?2:load?3:profiles?5:1);i++){
  IClassFactory*f{};Driver*d{};
  if(!entry||entry(id,IID_IClassFactory,(void**)&f)||f->CreateInstance(nullptr,id,(void**)&d))return 2;
  L N,a,c,g;d->getBufferSize(&a,&c,&N,&g);
  if(argc>1&&!strcmp(argv[1],"panel")){d->controlPanel();d->Release();f->Release();return 0;}
- bool duplex=argc>1&&!strcmp(argv[1],"input");
- if(profiles)N=128<<i;
+ bool duplex=smallInputs||argc>1&&!strcmp(argv[1],"input");
+ if(profiles||smallInputs)N=128<<i;
  Buf b[4]={{0,0},{0,1},{1,0},{1,1}};LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);
  busyTicks=load?freq.QuadPart*N*3/480000:0;
  CB cb={[](L,L){
@@ -345,6 +347,11 @@ int main(int argc,char**argv){
   calls=0;if(d->start()){char msg[124];d->getErrorMessage(msg);puts(msg);return 4;}
   auto begin=GetTickCount64();Sleep(4000);auto ms=GetTickCount64()-begin;d->stop();
   unsigned stats[5]{};d->future(0x554d4301,stats);
+  if(duplex){
+   unsigned detail[4]{};
+   d->future(0x554d4303,detail);
+   printf("Discontinuities %u, FIFO shortages %u, overflows %u, position jumps %u\n",detail[0],detail[1],detail[2],detail[3]);
+  }
   int delta=int(calls.load()*N-ms*48);
   printf("%ld frames / %llu ms: calls %d, events %u, min padding %u, empty %u, errors %u, input gaps %u, delta %d\n",N,ms,calls.load(),stats[0],stats[1],stats[2],stats[3],stats[4],delta);fflush(stdout);
   if(abs(delta)>N+1440||stats[2]||stats[3]||stats[4])result=5;

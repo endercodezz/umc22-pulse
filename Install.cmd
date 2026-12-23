@@ -16,7 +16,7 @@ reg add "%asio%" /v Description /d "UMC22 Pulse" /f /reg:64 || goto error
 reg query "%asio%" /v CLSID /reg:64 || goto error
 reg query "%base%\InprocServer32" /ve /reg:64 || goto error
 fc /b "%~dp0UMC22Pulse.dll" "%dir%\UMC22Pulse.dll" >nul || goto error
-echo UMC22 Pulse 3.2 installed.
+echo UMC22 Pulse 3.3 installed.
 echo Select UMC22 Pulse in FL Studio x64 at 48000 Hz.
 pause
 exit /b 0

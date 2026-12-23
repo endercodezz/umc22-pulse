@@ -46,6 +46,9 @@ int main(){
   applyTest(d,i|8);
   assert(resets==count+1&&sizeOfBlock(d)==(128<<i));
   assert(!d->disposeBuffers()&&!d->createBuffers(b,2,sizeOfBlock(d),&cb));
+  L inLatency,outLatency;
+  assert(!d->getLatencies(&inLatency,&outLatency));
+  assert(inLatency==sizeOfBlock(d)+(i<=1?480:960));
   printf("Reset OK %ld\n",sizeOfBlock(d));
  }
  mode=1;applyTest(d,10);assert(changes==1&&wanted==512);
