@@ -1,63 +1,66 @@
+<p align="center">🌐 &nbsp; English &nbsp; · &nbsp; <a href="docs/README.ru.md"><strong>Переключить на русский →</strong></a></p>
+
 <h1 align="center">
-  <img src="docs/pulse.svg" alt="UMC22 Pulse — ASIO для Windows x64" width="100%">
+  <img src="docs/pulse.svg" alt="UMC22 Pulse — ASIO for Windows x64" width="100%">
 </h1>
 
-<p align="center"><strong>Первый нормальный драйвер для моей Behringer UMC22.</strong></p>
+<p align="center"><strong>The first driver that really works for my Behringer UMC22.</strong></p>
 
 <p align="center">
   <strong>4.0 · Rust · Windows x64</strong> ·
-  <a href="https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v4.0/UMC22-Pulse-4.0-win-x64.zip">Скачать для Windows x64</a> ·
-  <a href="CHANGELOG.md">Что нового</a> ·
-  <a href="docs/README.en.md">English</a> ·
-  <a href="https://github.com/timrogoz5-afk/umc22-pulse/issues/new/choose">Сообщить о проблеме</a>
+  <a href="https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v4.0/UMC22-Pulse-4.0-win-x64.zip">Download for Windows x64</a> ·
+  <a href="CHANGELOG.md">What's new</a> ·
+  <a href="https://github.com/timrogoz5-afk/umc22-pulse/issues/new/choose">Report an issue</a>
 </p>
 
-**UMC22 Pulse** — неофициальный ASIO-драйвер для записи и сведения в FL Studio. В микшере у вокала и инструмента свои моно-входы. В панели можно выбрать буфер, посмотреть расчётную задержку и проверить, есть ли пропуски звука.
+**UMC22 Pulse** is an unofficial ASIO driver for recording and mixing in FL Studio. The mixer gives you separate mono inputs for vocals and instruments. In the control panel, you can adjust the buffer size, check estimated latency and watch for audio dropouts.
 
-## Как начать
+## Getting started
 
-1. Подключите UMC22 и оставьте установленным **Behringer USB WDM 2.8.40**. Для прямого подключения Pulse использует штатный **BEHRINGER USB AUDIO**. Выставьте на нём **48 кГц**.
-2. Распакуйте пакет `UMC22-Pulse-4.0-win-x64.zip` или [соберите DLL](#разработка). Версия 4.0 заменяет установленную копию Pulse. Для возврата сохраните [пакет 3.5](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) и запустите его `Install.cmd` при закрытой FL Studio.
-3. Сохраните проект и закройте FL Studio. Запустите `Install.cmd` **от имени администратора**. Скрипт копирует неподписанную DLL в `Program Files\UMC22 Pulse` и регистрирует её для всех пользователей.
-4. Откройте FL Studio x64 → **F10 → Audio**. Выберите **UMC22 Pulse** и **48000 Hz**. В **Show ASIO panel** выберите **256**, включите **MIC/LINE + Instrument** и нажмите **Apply**.
+1. Connect the UMC22 and keep **Behringer USB WDM 2.8.40** installed. Pulse uses the manufacturer's **BEHRINGER USB AUDIO** driver for direct ASIO. Set it to **48 kHz**.
+2. Extract `UMC22-Pulse-4.0-win-x64.zip` or [build the DLL from source](#build-from-source). Installing 4.0 replaces the previous copy of Pulse. Keep the [3.5 package](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) in case you need to roll back. To restore 3.5, close FL Studio and run `Install.cmd` from that package.
+3. Save your project and close FL Studio. Run `Install.cmd` **as administrator**. It copies an unsigned DLL to `Program Files\UMC22 Pulse` and registers it for all users.
+4. In FL Studio x64, go to **F10 → Audio**. Choose **UMC22 Pulse** and **48000 Hz**. Click **Show ASIO panel**, select **256**, enable **MIC/LINE + Instrument** and click **Apply**.
 
 > [!IMPORTANT]
-> Pulse работает только на **48 кГц**. Если штатный ASIO недоступен при запуске, Pulse пробует **WASAPI shared**. Версия 4.0 ищет активные устройства Behringer по имени. [Как работает выбор устройства](docs/technical.md#wasapi)
+> Pulse supports **48 kHz only**. If direct ASIO fails to start, Pulse tries **WASAPI shared**. Version 4.0 identifies active Behringer devices by name. See [how Pulse selects devices](docs/technical.md#wasapi).
 
-## Какой буфер выбрать
+## Choosing a buffer size
 
-| Сэмплы | Когда использовать |
+| Samples | When to use it |
 | ---: | --- |
-| **128** | При записи с эффектами, если проект работает без щелчков |
-| **256** | С этого размера стоит начать запись вокала или гитары |
-| **512** | Для обычной работы над проектом. Это настройка по умолчанию |
-| **1024** | Для сведения с тяжёлыми плагинами |
-| **2048** | Когда важнее дать процессору больше времени на обработку |
+| **128** | Recording with effects if your project plays without clicks |
+| **256** | A good starting point for recording vocals or guitar |
+| **512** | Everyday use. This is the default setting. |
+| **1024** | Mixing with CPU-intensive plugins |
+| **2048** | Giving the CPU as much time as possible to process each block |
 
 <p align="center">
-  <img src="docs/panel.png" width="415" alt="Панель UMC22 Pulse 3.5 с включёнными входами и буфером 256 сэмплов">
+  <img src="docs/panel.png" width="415" alt="UMC22 Pulse 3.5 control panel with both inputs enabled and a 256-sample buffer">
 </p>
 
-На снимке показана панель 3.5. В 4.0 счётчик I/O errors вынесен на отдельную строку. Вне FL Studio панель открывается через `Settings.cmd`. В режиме **Offline** изменения вступят в силу при следующем запуске драйвера. Поле **Buffer duration** показывает длительность одного блока. При 256 сэмплах это 5,33 мс. В работающем проекте видны режим подключения, расчётная задержка на входе и выходе, а также [счётчики ошибок](docs/technical.md#counters).
+The screenshot shows version 3.5. In 4.0, **I/O errors** appears on its own line. To open the panel outside FL Studio, run `Settings.cmd`. In **Offline** mode, changes take effect the next time the driver starts.
 
-## Как записать вокал в FL Studio
+**Buffer duration** shows the length of one block, or 5.33 ms at 256 samples. While the driver is running, the panel also shows the active audio mode, estimated input and output latency, and [error counters](docs/technical.md#counters).
 
-1. Подключите микрофон к **MIC/LINE 1**. Откройте микшер клавишей **F9** и выберите свободный **Insert**.
-2. В меню **IN** выберите моно-вход `Vocal 1 - MIC LINE`. Для гитары на втором входе выберите `Instrument 2 - INST`.
-3. Для прямого мониторинга включите **Direct Monitor** на карте и отключите прослушивание этого же сигнала в FL Studio, чтобы не слышать себя дважды.
-4. Включите запись на выбранной дорожке. Нажмите **Record → Audio, into the playlist as an audio clip** и запишите короткий дубль. Проверьте уровень и синхронизацию с проектом.
+## Recording vocals in FL Studio
 
-Стереолимитер на выходе ограничивает пики до **−1 дБFS** с упреждением **2 мс**. На запись с микрофона он не влияет. Если вход перегружается, убавьте **Gain** на карте.
+1. Plug your microphone into **MIC/LINE 1**. Press **F9** to open the mixer and select an empty **Insert**.
+2. Under **IN**, select the mono input `Vocal 1 - MIC LINE`. For a guitar connected to the second input, select `Instrument 2 - INST`.
+3. To monitor directly, turn on **Direct Monitor** on the UMC22 and disable monitoring for the same input in FL Studio to avoid hearing it twice.
+4. Arm the insert for recording. Choose **Record → Audio, into the playlist as an audio clip** and record a short take. Check the level and timing against your project.
 
-## Если что-то пошло не так
+The stereo limiter caps playback peaks at **−1 dBFS** with **2 ms** of lookahead. It leaves the microphone recording untouched. If the input clips, turn down **Gain** on the interface.
 
-- **Нет входов в микшере.** Включите оба входа в панели, нажмите **Apply** и заново выберите Pulse. Проверьте доступ классических приложений к микрофону в Windows. Закройте FL Studio и запустите `MicCheck.cmd`. За пять секунд он покажет пики обоих каналов без записи звука на диск.
-- **Слышны щелчки.** Увеличьте буфер на один шаг. Если растёт **Slow blocks**, отключите тяжёлые эффекты или отрендерите отдельные партии.
-- **Другие приложения замолчали.** В режиме **BEHRINGER ASIO** карта может быть занята целиком. Чтобы освободить её, переключите аудиоустройство в FL Studio.
-- **Нужно удалить Pulse.** Выберите другой драйвер, закройте FL Studio и запустите `Uninstall.cmd` от администратора. Настройки пользователя сохранятся.
+## Troubleshooting
 
-## Разработка
+- **Inputs missing from the mixer.** Enable both inputs in the panel, click **Apply** and reselect Pulse. Check that Windows allows desktop apps to access the microphone. Close FL Studio and run `MicCheck.cmd`. It shows peak levels for both channels over five seconds without saving audio to disk.
+- **Clicks or dropouts.** Increase the buffer size by one step. If **Slow blocks** keeps climbing, bypass CPU-intensive effects or render individual parts to audio.
+- **Other apps are silent.** In **BEHRINGER ASIO** mode, the driver may take exclusive control of the interface. Select another audio device in FL Studio to release it.
+- **Uninstalling Pulse.** Select another driver, close FL Studio and run `Uninstall.cmd` as administrator. Your user settings are preserved.
 
-Для сборки нужны **Rust stable x86_64-pc-windows-msvc**, **Visual Studio 2022 Build Tools** с C++ x64 и **Windows SDK**. Запустите `.\build.cmd` из корня проекта. Скрипт собирает DLL и утилиты, проверяет панель и очереди. Установленная копия остаётся без изменений.
+## Build from source
 
-[Устройство драйвера и тесты](docs/technical.md) · [История версий](CHANGELOG.md) · [Все релизы](https://github.com/timrogoz5-afk/umc22-pulse/releases)
+Install **stable Rust** for `x86_64-pc-windows-msvc`, **Visual Studio 2022 Build Tools** with the MSVC x64 toolchain and the **Windows SDK**. Run `.\build.cmd` in the project root. It builds the DLL and utilities, tests the panel and audio queues, and lists the local DLL's inputs. The installed driver stays unchanged.
+
+[Driver internals and tests](docs/technical.md) · [Changelog](CHANGELOG.md) · [All releases](https://github.com/timrogoz5-afk/umc22-pulse/releases)

@@ -1,22 +1,24 @@
-# Как работает UMC22 Pulse 4.0
+<p align="center">🌐 &nbsp; English &nbsp; · &nbsp; <a href="technical.ru.md"><strong>Переключить на русский →</strong></a></p>
 
-[English](technical.en.md) · [На главную](../README.md) · [История версий](../CHANGELOG.md)
+# How UMC22 Pulse 4.0 works
 
-Pulse предоставляет хосту ASIO два выхода и, если включён захват, два входа. Хост передаёт 32-битные числа с плавающей точкой. Частота фиксирована на 48 000 Гц. Пересчёта частоты в модуле нет.
+[Overview](../README.md) · [Changelog](../CHANGELOG.md)
 
-## Подключение к карте
+Pulse exposes two outputs to the ASIO host and two inputs when capture is enabled. The host uses 32-bit floating-point samples. The sample rate is fixed at 48,000 Hz. Pulse performs no resampling.
 
-**BEHRINGER ASIO.** При старте Pulse пробует открыть штатный драйвер для любого из пяти размеров буфера. Драйвер должен работать на 48 кГц, отдавать 32-битные целочисленные сэмплы и использовать пакет не больше `max(256, N)`, где `N` — выбранный блок Pulse. После первого пакета на прогрев отводится 250 мс.
+## Connecting to the interface
 
-Функция обратного вызова штатного драйвера только переносит сэмплы. Поток Pulse собирает входной блок и вызывает хост. При `N ≥ 512` на обработку микса заложено два периода блока. Например, при 1024 сэмплах это около 42,7 мс. Для записи с программным мониторингом разумнее начать со 128 или 256.
+**BEHRINGER ASIO.** At startup, Pulse tries to open the manufacturer's driver for any of the five buffer sizes. The driver must run at 48 kHz, deliver 32-bit integer samples and use a packet size of at most `max(256, N)`, where `N` is the selected Pulse block size. Pulse allows 250 ms for warm-up after the first packet.
+
+The manufacturer's driver callback only transfers samples. The Pulse thread assembles an input block and calls the host. For `N ≥ 512`, Pulse allows two block periods to process the mix. At 1024 samples, that works out to about 42.7 ms. For recording with software monitoring, start with 128 or 256 samples.
 
 <a id="wasapi"></a>
 
 ### WASAPI shared
 
-Если прямое подключение не удалось при запуске, Pulse пробует открыть устройства Windows в общем режиме. Требуется стерео, 48 кГц, 32-битный формат микширования с плавающей точкой. Начиная с 512 сэмплов в обеих очередях предусмотрен дополнительный запас.
+If direct ASIO fails to start, Pulse tries to open Windows audio devices in shared mode. The mix format must be stereo, 48 kHz, 32-bit floating point. Both queues have extra capacity at buffer sizes of 512 samples and above.
 
-[Модуль WASAPI](../src/wasapi.rs) перебирает активные устройства отдельно для выхода и входа. Вход требуется, только если хост запросил захват. Pulse ищет подстроки `UMC22`, `BEHRINGER USB WDM AUDIO` или `BEHRINGER USB AUDIO` без учёта регистра. При отсутствии совпадений или нескольких совпадениях в одном направлении запуск прерывается. Проверьте имена в PowerShell.
+The [WASAPI module](../src/wasapi.rs) checks active output and input devices separately. It only requires an input if the host requests capture. Pulse looks for device names containing `UMC22`, `BEHRINGER USB WDM AUDIO` or `BEHRINGER USB AUDIO`, ignoring case. Startup fails unless exactly one device matches in each required direction. To check the names, run this command in PowerShell.
 
 ```powershell
 Get-PnpDevice -Class AudioEndpoint -PresentOnly |
@@ -24,59 +26,59 @@ Get-PnpDevice -Class AudioEndpoint -PresentOnly |
     Format-List
 ```
 
-Если подключено несколько похожих карт, оставьте подключённой нужную. Имя устройства не гарантирует точное определение модели. При смене USB-порта пересборка больше не нужна.
+If you have several similar interfaces, leave only the one you want connected. A device name alone cannot identify the exact model reliably. You can now change USB ports without rebuilding Pulse.
 
-Чтобы вернуться к штатному ASIO, освободите карту в других программах и заново выберите Pulse в хосте.
+To switch back to direct ASIO, release the interface in other applications and reselect Pulse in the host.
 
 <a id="counters"></a>
 
-## Показания панели
+## Reading the control panel
 
-Пока драйвер работает, панель обновляется четыре раза в секунду. При каждом старте потока счётчики обнуляются.
+The panel refreshes four times per second while the driver is running. The counters reset each time the stream starts.
 
-| Поле | Что оно означает | Что проверить |
+| Field | Meaning | What to check |
 | --- | --- | --- |
-| **In / Out** | Задержка входа и выхода, которую драйвер сообщает хосту | Синхронизацию короткой записи с проектом |
-| **Empty** | Для очередного выходного пакета не хватило данных | Размер буфера и нагрузку от плагинов |
-| **Gaps** | Потеря данных или разрыв входного потока | Состояние очереди в `MicCheck.cmd` |
-| **Slow blocks** | Обработка блока превысила один период | Отдельные эффекты и инструменты в проекте |
-| **I/O errors** | Ошибки при запуске или работе аудиопотока | USB, доступ к устройству и частоту 48 кГц |
+| **In / Out** | Input and output latency reported to the host | Check the timing of a short take against your project. |
+| **Empty** | The queue had too little data for the next output packet | Check the buffer size and plugin load. |
+| **Gaps** | Data loss or a break in the input stream | Check the queue status in `MicCheck.cmd`. |
+| **Slow blocks** | Processing a block took longer than one period | Check individual effects and instruments in the project. |
+| **I/O errors** | An error occurred while starting or running the audio stream | Check USB connectivity, device access and the 48 kHz setting. |
 
-В заметках по версии 3.5 зафиксированы четыре прогона `Check.exe small-inputs` при пакете Behringer 48 сэмплов. Для буфера 128 драйвер сообщил 224 сэмпла на входе и 617 на выходе. Для 256 — 352 и 681 соответственно. В этих прогонах пропусков и ошибок не было. Это расчёт для одной конфигурации. Фактическую сквозную задержку через аналоговую петлю не измеряли.
+The 3.5 test notes document four runs of `Check.exe small-inputs` with 48-sample Behringer packets. At a buffer size of 128 samples, the driver reported 224 samples of input latency and 617 samples of output latency. At 256, it reported 352 and 681 samples, respectively. All four runs completed without dropouts or errors. These estimates apply to one configuration. The tests did not measure actual round-trip latency through an analog loopback.
 
-## Сборка
+## Building
 
-Установите Rust stable с целью `x86_64-pc-windows-msvc`, Visual Studio Build Tools с MSVC x64 и Windows SDK. Проект собирается через Cargo, Windows SDK нужен для ресурсов панели. Для первой сборки требуется доступ к crates.io.
+Install stable Rust with the `x86_64-pc-windows-msvc` target, Visual Studio Build Tools with MSVC x64 and the Windows SDK. Cargo builds the project and the Windows SDK compiles the panel resources. The first build requires access to crates.io.
 
 ```powershell
 cargo fmt --check
 .\build.cmd
 ```
 
-Чтобы собрать предыдущую версию в отдельной папке, выполните `git worktree add --detach ..\umc22-pulse-3.5 v3.5` и запустите `build.cmd` в ней. Для установки закройте FL Studio и запустите соответствующий `Install.cmd` от администратора.
+To build a previous version in a separate directory, run `git worktree add --detach ..\umc22-pulse-3.5 v3.5` and then run `build.cmd` in that directory. To install it, close FL Studio and run the corresponding `Install.cmd` as administrator.
 
-## Диагностика
+## Diagnostics
 
-Из распакованного архива или папки сборки можно запустить следующие проверки. Для тестов с картой сначала закройте FL Studio и другие приложения, которые её используют.
+Run these checks from the extracted package or build directory. Before running tests that use the interface, close FL Studio and any other applications using it.
 
-| Команда | Что проверяет | Доступ к карте |
+| Command | What it checks | Interface access |
 | --- | --- | --- |
-| `.\ResetTest.exe` | Применение, отмену, смену буфера и входов в тестовом хосте с отдельным профилем | Нет |
-| `.\QueueTest.exe` | Входные и выходные сэмплы для 20 комбинаций блока и пакета | Нет |
-| `.\MicTest.exe local list` | Каналы DLL из текущей папки. Входы должны быть включены | Нет |
-| `.\Test.cmd` | Вывод тишины для всех пяти буферов | Выход |
-| `.\MicCheck.cmd` | Пиковые уровни за 5 секунд через локальную DLL | Вход и выход |
-| `.\MicTest.exe installed` | Те же уровни через DLL из `C:\Program Files\UMC22 Pulse` | Вход и выход |
-| `.\Check.exe small-inputs` | Буферы 128 и 256, два прогона по 4 секунды на каждый, имитация нагрузки 30% периода | Вход и выход |
+| `.\ResetTest.exe` | Apply, cancel, buffer size and input changes in a test host with a separate profile | None |
+| `.\QueueTest.exe` | Input and output samples for 20 combinations of block and packet sizes | None |
+| `.\MicTest.exe local list` | Channels exposed by the DLL in the current directory. Enable inputs first. | None |
+| `.\Test.cmd` | Silent playback at all five buffer sizes | Output |
+| `.\MicCheck.cmd` | Peak levels over five seconds using the local DLL | Input and output |
+| `.\MicTest.exe installed` | The same peak levels using the DLL in `C:\Program Files\UMC22 Pulse` | Input and output |
+| `.\Check.exe small-inputs` | Two four-second runs each at 128 and 256 samples, with a simulated load of 30% of one period | Input and output |
 
-`QueueTest.exe` моделирует время обработки без обращения к звуковой карте. Для блоков от 512 сэмплов каждый восьмой вызов занимает в модели 175% периода, остальные — 75%. Тест сравнивает каждый сэмпл с эталоном. Утилиты проверки микрофона не сохраняют и не воспроизводят захваченный звук.
+`QueueTest.exe` simulates processing time without accessing the audio interface. For blocks of 512 samples or more, every eighth call takes 175% of a period in the simulation. The rest take 75%. The test compares every sample with a reference value. The microphone utilities neither save nor play back captured audio.
 
-## Где что лежит
+## Source files
 
-- [lib.rs](../src/lib.rs) и [asio.rs](../src/asio.rs) задают интерфейс ASIO, фабрику COM и управление сеансом.
-- [engine.rs](../src/engine.rs) управляет потоком, двойными буферами и лимитером с упреждением 96 сэмплов.
-- [native.rs](../src/native.rs) обслуживает штатный ASIO и очереди USB, [wasapi.rs](../src/wasapi.rs) отвечает за резервный режим.
-- [panel.rs](../src/panel.rs), [panel.h](../panel.h) и [panel.rc](../panel.rc) задают поведение и внешний вид панели.
-- [Утилиты](../src/bin), [модель очередей](../src/queue.rs) и [имитатор ASIO](../src/mock.rs) проверяют DLL и движок.
+- [lib.rs](../src/lib.rs) and [asio.rs](../src/asio.rs) define the ASIO interface, COM factory and session management.
+- [engine.rs](../src/engine.rs) manages the stream, double buffering and the limiter with 96 samples of lookahead.
+- [native.rs](../src/native.rs) handles direct ASIO and USB queues. [wasapi.rs](../src/wasapi.rs) handles the fallback mode.
+- [panel.rs](../src/panel.rs), [panel.h](../panel.h) and [panel.rc](../panel.rc) define the panel's behavior and appearance.
+- The [utilities](../src/bin), [queue model](../src/queue.rs) and [ASIO simulator](../src/mock.rs) test the DLL and engine.
 
-Профиль хранится в `HKCU\Software\UMC22 Pulse` как параметр `Profile` типа DWORD. Младшие три бита задают индекс 0–4 для выражения `128 << индекс`. Бит `0x8` включает оба входа. При отсутствии настройки используется значение 10, то есть 512 сэмплов и два входа.
+Pulse stores the profile under `HKCU\Software\UMC22 Pulse` as a DWORD named `Profile`. The lowest three bits encode an index from 0 to 4. The buffer size is `128 << index`. Bit `0x8` enables both inputs. The default value of 10 selects 512 samples and enables both inputs.

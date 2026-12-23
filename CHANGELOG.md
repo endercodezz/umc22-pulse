@@ -1,30 +1,32 @@
-# История версий
+<p align="center">🌐 &nbsp; English &nbsp; · &nbsp; <a href="docs/CHANGELOG.ru.md"><strong>Переключить на русский →</strong></a></p>
 
-[English](docs/CHANGELOG.en.md) · [Установка](README.md) · [Диагностика](docs/technical.md) · [Теги](https://github.com/timrogoz5-afk/umc22-pulse/tags)
+# Changelog
 
-## 4.0.0
+[Installation](README.md#getting-started) · [Diagnostics](docs/technical.md#diagnostics) · [Tags](https://github.com/timrogoz5-afk/umc22-pulse/tags)
 
-- Перенесли драйвер, панель и диагностические программы на Rust. Сохранили CLSID, имя драйвера, формат настроек, пять размеров буфера и два моно-входа.
-- WASAPI выбирает активные устройства по имени без идентификаторов конкретного компьютера.
-- Добавили проверку повторного запуска потока на имитаторе штатного ASIO. Сборка через Cargo не меняет установленный драйвер.
+## [4.0.0](https://github.com/timrogoz5-afk/umc22-pulse/releases/tag/v4.0)
+
+- Rewrote the driver, control panel and diagnostic tools in Rust. Kept the same CLSID, driver name, settings format, five buffer sizes and two mono inputs.
+- WASAPI now finds active devices by name without relying on IDs specific to one computer.
+- Added a stream restart test using a simulated Behringer ASIO driver. Building with Cargo leaves the installed driver unchanged.
 
 ## [3.5](https://github.com/timrogoz5-afk/umc22-pulse/releases/tag/v3.5)
 
-- Прямое подключение к BEHRINGER ASIO доступно и для буферов 512, 1024 и 2048 сэмплов.
-- Для больших буферов увеличен запас времени на обработку микса и расширены очереди в режиме WASAPI shared.
-- Обновлена панель ASIO. Во время работы видны режим подключения, расчётная задержка и число блоков, обработанных дольше одного периода.
-- Новая утилита `QueueTest.exe` проверяет очереди без подключения к карте.
+- Direct BEHRINGER ASIO now also supports buffers of 512, 1024 and 2048 samples.
+- Larger buffers allow more time to process the mix and use larger queues in WASAPI shared mode.
+- The updated ASIO panel shows the active audio mode, estimated latency and the number of blocks that took longer than one period to process.
+- The new `QueueTest.exe` utility tests the queues without an audio interface.
 
 ## [3.4](https://github.com/timrogoz5-afk/umc22-pulse/tree/v3.4)
 
-Прямое подключение к штатному ASIO для буферов 128 и 256 сэмплов. При неудачном старте Pulse пробует WASAPI shared. Панель показывает активный режим.
+Added direct access to the manufacturer's ASIO driver for 128- and 256-sample buffers. If startup fails, Pulse tries WASAPI shared. The panel shows the active mode.
 
 ## [3.3](https://github.com/timrogoz5-afk/umc22-pulse/tree/v3.3)
 
-На буферах 128 и 256 сэмплов уменьшен стартовый запас входной очереди WASAPI. В `Check.exe` добавлена проверка `small-inputs`.
+Reduced the amount of audio queued at startup for WASAPI input with 128- and 256-sample buffers. Added the `small-inputs` test to `Check.exe`.
 
 ## [3.2](https://github.com/timrogoz5-afk/umc22-pulse/tree/v3.2)
 
-Захват WASAPI работает по отдельному событию. Доступны два моно-входа, стереовыход с лимитером и проверка уровня микрофона без записи на диск.
+WASAPI capture runs on a separate event. Features include two mono inputs, a stereo output with a limiter and a microphone level check that saves no audio to disk.
 
-Исходники 3.2–3.4 сохранены из резервных копий проекта. [Как собрать предыдущую версию](docs/technical.md#сборка)
+The source code for versions 3.2–3.4 comes from project backups. See [how to build an earlier version](docs/technical.md#building).
