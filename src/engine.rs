@@ -69,6 +69,7 @@ impl Drop for Event {
 }
 #[derive(Default)]
 pub struct Stats {
+    pub exclusive: std::sync::atomic::AtomicBool,
     pub events: AtomicU32,
     pub minimum: AtomicU32,
     pub empty: AtomicU32,
@@ -300,13 +301,23 @@ impl Engine {
             let result = if hr.is_err() {
                 Err(hr.0)
             } else {
-                let mut result = if !cfg!(test) && crate::panel::windows_audio() {
+                let mode = if cfg!(test) {
+                    0
+                } else {
+                    crate::panel::windows_audio()
+                };
+                let mut result = if mode != 0 {
                     Err(FAIL)
                 } else {
                     crate::native::run(&mut self)
                 };
                 if !cfg!(test) && result.is_err() && !self.started && !self.quit.wait(0) {
-                    result = crate::wasapi::run(&mut self).map_err(|e| e.code().0);
+                    if mode == 2 && self.buffers.recording() && self.buffers.n <= 256 {
+                        result = crate::wasapi::exclusive(&mut self).map_err(|e| e.code().0);
+                    }
+                    if result.is_err() && !self.started && !self.quit.wait(0) {
+                        result = crate::wasapi::run(&mut self).map_err(|e| e.code().0);
+                    }
                 }
                 CoUninitialize();
                 result

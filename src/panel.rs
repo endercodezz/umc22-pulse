@@ -13,10 +13,10 @@ use windows_sys::{
 };
 const KEY: *const u16 = w!("Software\\UMC22 Pulse");
 const VALUE: *const u16 = w!("Profile");
-pub fn windows_audio() -> bool {
+pub fn windows_audio() -> u32 {
     let mut value = 0u32;
     unsafe {
-        RegGetValueW(
+        if RegGetValueW(
             HKEY_CURRENT_USER,
             KEY,
             w!("WindowsAudio"),
@@ -25,7 +25,12 @@ pub fn windows_audio() -> bool {
             (&mut value as *mut u32).cast(),
             &mut 4,
         ) == 0
-            && value == 1
+            && value <= 2
+        {
+            value
+        } else {
+            0
+        }
     }
 }
 pub fn profile() -> u32 {
@@ -93,6 +98,7 @@ unsafe fn update(h: HWND, d: &Object) {
         PENDING => "Starting",
         x if x < 0 => "Error",
         _ if s.worker.is_none() => "Stopped",
+        _ if t.exclusive.load(Relaxed) => "WASAPI exclusive",
         _ if t.direct_out.load(Relaxed) > 0 => "BEHRINGER ASIO",
         _ => "WASAPI shared",
     };
@@ -106,12 +112,16 @@ unsafe fn update(h: HWND, d: &Object) {
         String::new()
     };
     text(h, 207, &format!("{input}Out {:.2} ms", b as f64 / 48.));
+    let empty = if t.exclusive.load(Relaxed) {
+        "n/a".to_string()
+    } else {
+        t.empty.load(Relaxed).to_string()
+    };
     text(
         h,
         208,
         &format!(
-            "Empty: {}   Gaps: {}   Slow blocks: {}",
-            t.empty.load(Relaxed),
+            "Empty: {empty}   Gaps: {}   Slow blocks: {}",
             t.gaps.load(Relaxed),
             t.slow.load(Relaxed)
         ),
