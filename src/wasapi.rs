@@ -177,13 +177,35 @@ struct Capture {
     primed: bool,
 }
 impl Capture {
-    unsafe fn drain(&mut self, src: &IAudioCaptureClient, n: usize, s: &Stats) -> Result<()> {
+    fn fill(&mut self, e: &mut Engine, offset: &mut usize, mut dst: &mut [Frame]) {
+        let n = e.buffers.n;
+        while !dst.is_empty() {
+            if *offset == n {
+                self.mix(e);
+                *offset = 0;
+            }
+            let take = dst.len().min(n - *offset);
+            dst[..take].copy_from_slice(&e.block[*offset..*offset + take]);
+            *offset += take;
+            dst = &mut dst[take..];
+        }
+    }
+    unsafe fn drain(
+        &mut self,
+        src: &IAudioCaptureClient,
+        n: usize,
+        s: &Stats,
+        pcm: bool,
+    ) -> Result<()> {
         for _ in 0..16 {
-            if src.GetNextPacketSize()? == 0 {
+            if !pcm && src.GetNextPacketSize()? == 0 {
                 break;
             }
             let (mut data, mut count, mut flags, mut pos) = (null_mut(), 0, 0, 0);
             src.GetBuffer(&mut data, &mut count, &mut flags, Some(&mut pos), None)?;
+            if count == 0 {
+                break;
+            }
             if let Some(expected) = self.next {
                 if pos != expected {
                     s.jumps.fetch_add(1, Relaxed);
@@ -200,12 +222,20 @@ impl Capture {
                 }
                 let x = if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                     [0.; 2]
+                } else if pcm {
+                    data.cast::<[i16; 2]>()
+                        .add(i)
+                        .read_unaligned()
+                        .map(|v| v as f32 / 32768.)
                 } else {
                     data.cast::<Frame>().add(i).read_unaligned()
                 };
                 self.fifo.push_back(x);
             }
             src.ReleaseBuffer(count)?;
+            if pcm {
+                break;
+            }
         }
         Ok(())
     }
@@ -225,6 +255,89 @@ impl Capture {
                 [0.; 2]
             }
         });
+    }
+}
+// Exclusive event streams exchange a whole PCM16 packet on each event.
+// Keep the ASIO block size independent of the USB packet size.
+unsafe fn pcm_stream(dev: IMMDevice, event: &Event) -> Result<(Stream, usize)> {
+    let c: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+    let fmt = WAVEFORMATEX {
+        wFormatTag: 1,
+        nChannels: 2,
+        nSamplesPerSec: 48000,
+        nAvgBytesPerSec: 192000,
+        nBlockAlign: 4,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    };
+    let mut min = 0;
+    c.GetDevicePeriod(None, Some(&mut min))?;
+    let duration = min.max(30000);
+    c.Initialize(
+        AUDCLNT_SHAREMODE_EXCLUSIVE,
+        AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        duration,
+        duration,
+        &fmt,
+        None,
+    )?;
+    c.SetEventHandle(HANDLE(event.0))?;
+    let frames = c.GetBufferSize()? as usize;
+    if !(1..=480).contains(&frames) {
+        return Err(E_FAIL.into());
+    }
+    Ok((Stream(c), frames))
+}
+
+pub unsafe fn exclusive(e: &mut Engine) -> Result<()> {
+    let d: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+    let (render, id) = endpoint(&d, eRender, &containers())?;
+    let input = endpoint(&d, eCapture, &[id])?.0;
+    let tick = Event::new(false).map_err(|_| E_FAIL)?;
+    let capture = Event::new(false).map_err(|_| E_FAIL)?;
+    let (out, packet) = pcm_stream(render, &tick)?;
+    let (mic, chunk) = pcm_stream(input, &capture)?;
+    let sink: IAudioRenderClient = out.0.GetService()?;
+    let src: IAudioCaptureClient = mic.0.GetService()?;
+    let n = e.buffers.n;
+    let mut offset = n;
+    let mut staging = vec![[0.; 2]; packet];
+    let mut queue = Capture {
+        fifo: VecDeque::with_capacity(CAP),
+        next: None,
+        primed: false,
+    };
+    sink.GetBuffer(packet as u32)?;
+    sink.ReleaseBuffer(packet as u32, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
+    mic.0.Start()?;
+    out.0.Start()?;
+    let stats = e.stats.clone();
+    stats.exclusive.store(true, Relaxed);
+    stats.capture_period.store(chunk as u32, Relaxed);
+    stats.direct_in.store((n + 2 * chunk) as u32, Relaxed);
+    stats
+        .direct_out
+        .store((2 * packet + DELAY + n / 2) as u32, Relaxed);
+    e.online();
+    let waits = [e.quit.0, capture.0, tick.0];
+    loop {
+        match WaitForMultipleObjects(3, waits.as_ptr(), 0, 2000) {
+            0 => return Ok(()),
+            1 => queue.drain(&src, n, &stats, true)?,
+            2 => {
+                queue.fill(e, &mut offset, &mut staging);
+                let bytes = sink.GetBuffer(packet as u32)?;
+                for (i, x) in staging.iter().enumerate() {
+                    bytes
+                        .cast::<[i16; 2]>()
+                        .add(i)
+                        .write_unaligned(x.map(|v| (v * 32768.).round() as i16));
+                }
+                sink.ReleaseBuffer(packet as u32, 0)?;
+                stats.events.fetch_add(1, Relaxed);
+            }
+            _ => return Err(E_FAIL.into()),
+        }
     }
 }
 pub unsafe fn run(e: &mut Engine) -> Result<()> {
@@ -286,7 +399,7 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
             return Err(E_FAIL.into());
         }
         if let Some((_, src)) = &input {
-            queue.drain(src, n, &stats)?;
+            queue.drain(src, n, &stats, false)?;
         }
         if w == 2 {
             continue;
@@ -308,17 +421,7 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
             continue;
         }
         let count = goal - pad;
-        let mut dst = &mut staging[..count];
-        while !dst.is_empty() {
-            if offset == n {
-                queue.mix(e);
-                offset = 0;
-            }
-            let take = dst.len().min(n - offset);
-            dst[..take].copy_from_slice(&e.block[offset..offset + take]);
-            offset += take;
-            dst = &mut dst[take..];
-        }
+        queue.fill(e, &mut offset, &mut staging[..count]);
         let pad = out.0.GetCurrentPadding()?;
         if pad == 0 {
             stats.empty.fetch_add(1, Relaxed);
@@ -404,4 +507,35 @@ fn respects_engine_constraints() {
     assert_eq!(short_period(480, 48, 480), None);
     assert_eq!(short_period(48, 0, 480), None);
     assert_eq!(short_period(128, 128, 192), None);
+}
+
+#[test]
+fn packets_cross_asio_block_boundaries() {
+    use crate::asio::Callbacks;
+    use std::sync::Arc;
+    for n in [128, 256] {
+        let mut b = Buffers::new(n, Callbacks::default());
+        b.used[2] = true;
+        let ev = || Arc::new(Event::new(true).unwrap());
+        let mut e = Engine::new(Arc::new(b), Arc::default(), ev(), ev());
+        e.stats.capture_period.store(144, Relaxed);
+        let mut q = Capture {
+            fifo: VecDeque::with_capacity(CAP),
+            next: None,
+            primed: false,
+        };
+        let mut offset = n;
+        let mut packet = [[0.; 2]; 144];
+        for i in 1..=1000 {
+            q.fifo.extend([[0.5, -0.5]; 144]);
+            q.fill(&mut e, &mut offset, &mut packet);
+            assert_eq!(
+                e.stats.frames.load(Relaxed) as usize,
+                (i * 144usize).div_ceil(n) * n
+            );
+            assert!(q.fifo.len() < 1024);
+        }
+        assert!(q.primed);
+        assert_eq!(e.stats.gaps.load(Relaxed), 0);
+    }
 }

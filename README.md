@@ -25,6 +25,10 @@
 > [!IMPORTANT]
 > Pulse supports **48 kHz only**. If direct ASIO fails to start, Pulse tries **WASAPI shared**. Version 4.0 identifies active Behringer devices by name. See [how Pulse selects devices](docs/technical.md#wasapi).
 
+## Recording with Microsoft USB Audio (source build)
+
+Close FL Studio. After building and installing, run `RecordingMode.cmd` and press **1**. Select UMC22 Pulse, 48 kHz, both inputs and 128 or 256 samples. Check for **WASAPI exclusive** in the Pulse panel. This mode starts when the host opens the inputs, even before recording. Other apps may lose audio while the host holds the device. If exclusive startup fails, Pulse tries shared mode. For simultaneous playback choose **2** in the script and reopen FL Studio. The script leaves the system USB driver unchanged.
+
 ## Choosing a buffer size
 
 | Samples | When to use it |

@@ -156,7 +156,12 @@ pub unsafe fn run(mic: bool) -> bool {
                 LAST.load(Relaxed).saturating_sub(FIRST.load(Relaxed)) as f64 / freq as f64;
             let delta = (calls as f64 - 1.) * n as f64 - elapsed * 48000.;
             let [events, min, empty, errors, gaps] = stats;
-            println!("{n} frames / latency {a} + {b}, {calls} calls in {elapsed:.3}s, events {events}, min padding {min}, empty {empty}, errors {errors}, input gaps {gaps}, delta {delta:.0}");
+            let output = if min == u32::MAX {
+                "padding/empty unavailable".to_string()
+            } else {
+                format!("min padding {min}, empty {empty}")
+            };
+            println!("{n} frames / latency {a} + {b}, {calls} calls in {elapsed:.3}s, events {events}, {output}, errors {errors}, input gaps {gaps}, delta {delta:.0}");
             ok &= errors == 0 && gaps == 0 && empty == 0;
             if mic {
                 for (i, x) in PEAK.iter().enumerate() {
