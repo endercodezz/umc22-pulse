@@ -87,8 +87,16 @@
   return v;
  }
  static void panelTextIfChanged(HWND h,int id,const wchar_t* text){
-  wchar_t current[160];GetDlgItemTextW(h,id,current,160);
-  if(lstrcmpW(current,text))SetDlgItemTextW(h,id,text);
+  wchar_t current[160]{};GetDlgItemTextW(h,id,current,160);
+  if(wcscmp(current,text))SetDlgItemTextW(h,id,text);
+ }
+ static bool panelTextFits(HWND label,const wchar_t* text){
+  RECT r;GetClientRect(label,&r);
+  HDC dc=GetDC(label);
+  auto old=SelectObject(dc,(HFONT)SendMessageW(label,WM_GETFONT,0,0));
+  SIZE size{};GetTextExtentPoint32W(dc,text,lstrlenW(text),&size);
+  SelectObject(dc,old);ReleaseDC(label,dc);
+  return size.cx<=r.right;
  }
  void updatePanel(HWND h){
   double rate;getSampleRate(&rate);
@@ -99,20 +107,26 @@
    swprintf_s(s,L"Buffer duration   %.2f ms",(128<<(panelProfile(h)&7))*1000.0/rate);
    panelTextIfChanged(h,IDC_LATENCY,s);
    panelTextIfChanged(h,IDC_DETAILS,L"For live changes, use Show ASIO panel in FL Studio.");
+   panelTextIfChanged(h,IDC_IO_ERRORS,L"");
    return;
   }
   HRESULT hr=status.load();
   const wchar_t* mode=hr==E_PENDING?L"Starting":FAILED(hr)?L"Error":!thread?L"Stopped":
                       directOut?L"BEHRINGER ASIO":L"WASAPI shared";
-  swprintf_s(s,L"%s   /   %d samples",mode,N);
+  swprintf_s(s,L"%s / %d samples",mode,N);
   panelTextIfChanged(h,IDC_STATUS,s);
   L in,out;getLatencies(&in,&out);
   if(in)swprintf_s(s,L"In %.2f ms    Out %.2f ms",in*1000.0/rate,out*1000.0/rate);
   else swprintf_s(s,L"Out %.2f ms",out*1000.0/rate);
   panelTextIfChanged(h,IDC_LATENCY,s);
-  swprintf_s(s,L"Empty: %u     Gaps: %u     Slow blocks: %u     I/O errors: %u",
-             empty.load(),miss.load(),slowBlocks.load(),errors.load());
+  // Large counters can use the space beside Apply without shrinking the font.
+  wchar_t io[32];swprintf_s(io,L"I/O errors: %u",errors.load());
+  int end=swprintf_s(s,L"Empty: %u  Gaps: %u  Slow blocks: %u",empty.load(),miss.load(),slowBlocks.load());
+  wcscat_s(s,L"  ");wcscat_s(s,io);
+  bool wrap=!panelTextFits(GetDlgItem(h,IDC_DETAILS),s);
+  if(wrap)s[end]=0;
   panelTextIfChanged(h,IDC_DETAILS,s);
+  panelTextIfChanged(h,IDC_IO_ERRORS,wrap?io:L"");
  }
  static INT_PTR CALLBACK panel(HWND h,UINT m,WPARAM w,LPARAM l){
   auto d=(Driver*)GetWindowLongPtrW(h,DWLP_USER);
@@ -136,7 +150,7 @@
    case WM_CTLCOLORSTATIC:{
     HDC dc=(HDC)w;
     int id=GetDlgCtrlID((HWND)l);
-    bool secondary=id==IDC_DETAILS||(id>=IDC_RATE_LABEL&&id<=IDC_LOOKAHEAD_LABEL);
+    bool secondary=id==IDC_DETAILS||id==IDC_IO_ERRORS||(id>=IDC_RATE_LABEL&&id<=IDC_LOOKAHEAD_LABEL);
     SetTextColor(dc,secondary?RGB(187,187,187):panelText);
     SetBkColor(dc,panelBg);
     return (INT_PTR)panelBrush(dc,panelBg);
