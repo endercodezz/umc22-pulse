@@ -61,6 +61,7 @@ struct Stamp {DWORD hi,lo;};
 struct CB {void (*swap)(L,L);void(*rate)(double);L(*msg)(L,L,void*,double*);void*(*time)(void*,L,L);};
 #pragma pack(pop)
 std::atomic<long> objects=0;
+#include "Hardware.inc"
 class Driver:public IUnknown {
  std::atomic<ULONG> refs{1};
  static constexpr int M=2048, R=16384;
@@ -78,7 +79,7 @@ class Driver:public IUnknown {
  Limiter lim{};
  std::atomic<unsigned> empty{},miss{},limited{},errors{},events{},minPad{};
  std::atomic<int> extra{0};
- int inputReserve()const{return N<=256?480:960;}
+ int inputReserve()const{return 960;}
  int target()const{return N<=512?960+extra.load():(N==1024?1920:2880);}
  static constexpr auto key=L"Software\\UMC22 Pulse";
  static DWORD config(){
@@ -115,7 +116,7 @@ class Driver:public IUnknown {
    SetTimer(h,1,250,nullptr);return TRUE;
   }
   if(m==WM_TIMER&&d&&d->configured){
-   wchar_t s[200];swprintf_s(s,L"Current: %d   |   +%d ms   |   Empty: %u   |   Input gaps: %u\nLimited blocks: %u   |   I/O errors: %u",d->N,d->extra.load()/48,d->empty.load(),d->miss.load(),d->limited.load(),d->errors.load());
+   wchar_t s[200];swprintf_s(s,L"%s  |  %d  |  Empty: %u  |  Gaps: %u\nLimited blocks: %u   |   I/O errors: %u",d->directOut?L"BEHRINGER ASIO":L"WASAPI shared",d->N,d->empty.load(),d->miss.load(),d->limited.load(),d->errors.load());
    SetDlgItemTextW(h,206,s);return TRUE;
   }
   if(m==WM_COMMAND&&LOWORD(w)==IDOK){
@@ -148,6 +149,7 @@ class Driver:public IUnknown {
   if(reduced)limited++;
   frames+=N;flip^=1;left=N;
  }
+#include "Native.inc"
  HRESULT engine(){
   ComPtr<IMMDeviceEnumerator> enumerator;
   TRY(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&enumerator)));
@@ -228,9 +230,15 @@ class Driver:public IUnknown {
  static DWORD WINAPI run(void* arg){
   auto d=(Driver*)arg;DWORD idx=0;
   auto task=AvSetMmThreadCharacteristicsW(L"Pro Audio",&idx);
-  HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
-  if(SUCCEEDED(hr)){hr=d->engine();CoUninitialize();}
-  if(FAILED(hr)){d->errors++;d->status=hr;SetEvent(d->ready);}
+  HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+  if(SUCCEEDED(hr)){hr=d->N<=256?d->nativeEngine():E_FAIL;
+   if(FAILED(hr)&&d->status==E_PENDING)hr=d->engine();
+   CoUninitialize();}
+  if(FAILED(hr)){
+   bool running=d->status==S_OK;
+   d->errors++;d->status=hr;SetEvent(d->ready);
+   if(running&&d->directOut&&d->cb.msg)d->cb.msg(resetRequest,0,nullptr,nullptr);
+  }
   if(task)AvRevertMmThreadCharacteristics(task);return 0;
  }
 public:
@@ -241,15 +249,16 @@ public:
  ULONG STDMETHODCALLTYPE Release() override{auto n=--refs;if(!n)delete this;return n;}
  virtual L init(void*){return 1;}
  virtual void getDriverName(char*p){strcpy_s(p,32,"UMC22 Pulse");}
- virtual L getDriverVersion(){return 33;}
+ virtual L getDriverVersion(){return 34;}
  virtual void getErrorMessage(char*p){sprintf_s(p,124,"UMC22 WASAPI %08lx. Check 48 kHz stereo, USB and Windows microphone access for desktop apps.",status.load());}
  virtual L start(){
   if(!configured||thread)return invalid;
   quit=CreateEventW(nullptr,TRUE,FALSE,nullptr);ready=CreateEventW(nullptr,TRUE,FALSE,nullptr);
-  extra=0;frames=ns=0;rd=wr=left=flip=0;primed=false;lim={};status=E_PENDING;
+  directIn=directOut=0;extra=0;frames=ns=0;rd=wr=left=flip=0;primed=false;lim={};status=E_PENDING;
   positionGaps=discontinuities=shortage=overflows=0;empty=miss=limited=errors=events=0;minPad=UINT_MAX;
   if(quit&&ready)thread=CreateThread(nullptr,0,run,this,0,nullptr);
   if(!thread||WaitForSingleObject(ready,5000)!=WAIT_OBJECT_0||FAILED(status.load())){stop();return fail;}
+  if(directOut&&cb.msg&&cb.msg(1,6,nullptr,nullptr))cb.msg(6,0,nullptr,nullptr);
   return 0;
  }
  virtual L stop(){
@@ -257,7 +266,7 @@ public:
   if(ready)CloseHandle(ready);if(quit)CloseHandle(quit);ready=quit=nullptr;return 0;
  }
  virtual L getChannels(L*a,L*b){*a=inputs?2:0;*b=2;return 0;}
- virtual L getLatencies(L*a,L*b){*a=inputs?N+inputReserve():0;*b=target()+Limiter::delay+N/2;return 0;}
+ virtual L getLatencies(L*a,L*b){*a=inputs?(directIn?directIn.load():N+inputReserve()):0;*b=directOut?directOut.load():target()+Limiter::delay+N/2;return 0;}
  virtual L getBufferSize(L*a,L*b,L*c,L*d){*a=*b=*c=128<<(preferred.load()&7);*d=0;return 0;}
  virtual L canSampleRate(double r){return r==48000?0:-995;}
  virtual L getSampleRate(double*r){*r=48000;return 0;}
@@ -280,13 +289,13 @@ public:
  }
  virtual L disposeBuffers(){
   stop();
-  configured=false;cb={};prepare(preferred.load());used[0]=used[1]=false;active[0]=active[1]=false;return 0;
+  directIn=directOut=0;configured=false;cb={};prepare(preferred.load());used[0]=used[1]=false;active[0]=active[1]=false;return 0;
  }
  virtual L controlPanel(){
   AddRef();
   const INT_PTR result=DialogBoxParamW((HINSTANCE)&__ImageBase,MAKEINTRESOURCEW(101),GetActiveWindow(),panel,(LPARAM)this);
   if(result>=100&&result<=115&&!requestProfile(DWORD(result-100)))
-   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.3",MB_OK|MB_ICONINFORMATION);
+   MessageBoxW(GetActiveWindow(),L"Settings saved. The host declined the ASIO reset. Reopen this driver to apply.",L"UMC22 Pulse 3.4",MB_OK|MB_ICONINFORMATION);
   Release();return result==-1?fail:0;
  }
  virtual L future(L s,void*p){if(s==0x554d4303&&p){auto v=(unsigned*)p;v[0]=discontinuities;v[1]=shortage;v[2]=overflows;v[3]=positionGaps;return 0;}if(s!=0x554d4301||!p)return -1001;auto v=(unsigned*)p;v[0]=events;v[1]=minPad;v[2]=empty;v[3]=errors;v[4]=miss;return 0;}
@@ -312,6 +321,7 @@ STDAPI DllCanUnloadNow(){return objects?S_FALSE:S_OK;}
 #ifdef TEST
 std::atomic<int> calls=0;
 long long busyTicks=0;
+LARGE_INTEGER firstCall,lastCall;
 int main(int argc,char**argv){
  Limiter lim;float x[2];float peak=0;
  for(int j=0;j<96000;j++){
@@ -337,9 +347,10 @@ int main(int argc,char**argv){
  bool duplex=smallInputs||argc>1&&!strcmp(argv[1],"input");
  if(profiles||smallInputs)N=128<<i;
  Buf b[4]={{0,0},{0,1},{1,0},{1,1}};LARGE_INTEGER freq;QueryPerformanceFrequency(&freq);
- busyTicks=load?freq.QuadPart*N*3/480000:0;
+ busyTicks=(load||smallInputs)?freq.QuadPart*N*3/480000:0;
  CB cb={[](L,L){
-  calls++;
+  QueryPerformanceCounter(&lastCall);
+  if(!calls++)firstCall=lastCall;
   if(busyTicks){LARGE_INTEGER t,u;QueryPerformanceCounter(&t);do{YieldProcessor();QueryPerformanceCounter(&u);}while(u.QuadPart-t.QuadPart<busyTicks);}
  }};
  if(!d->init(nullptr)||d->createBuffers(b,duplex?4:2,N,&cb))return 3;
@@ -352,7 +363,11 @@ int main(int argc,char**argv){
    d->future(0x554d4303,detail);
    printf("Discontinuities %u, FIFO shortages %u, overflows %u, position jumps %u\n",detail[0],detail[1],detail[2],detail[3]);
   }
-  int delta=int(calls.load()*N-ms*48);
+  L il,ol;d->getLatencies(&il,&ol);printf("latency %ld + %ld\n",il,ol);
+  double elapsed=double(lastCall.QuadPart-firstCall.QuadPart)/freq.QuadPart;
+  int delta=int((calls.load()-1)*N-elapsed*48000);
+  printf("Callback interval %.4f seconds\n",elapsed);
+  if(elapsed<3.7||elapsed>4.5)result=5;
   printf("%ld frames / %llu ms: calls %d, events %u, min padding %u, empty %u, errors %u, input gaps %u, delta %d\n",N,ms,calls.load(),stats[0],stats[1],stats[2],stats[3],stats[4],delta);fflush(stdout);
   if(abs(delta)>N+1440||stats[2]||stats[3]||stats[4])result=5;
  }
@@ -365,6 +380,10 @@ int main(int argc,char**argv){
 
 
 #include "MicTest.inc"
+
+
+
+
 
 
 

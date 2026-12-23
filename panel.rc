@@ -1,10 +1,10 @@
 #include <windows.h>
 101 DIALOGEX 0,0,252,174
 STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "UMC22 Pulse 3.3   /   ASIO x64"
+CAPTION "UMC22 Pulse 3.4   /   ASIO x64"
 FONT 9,"Segoe UI"
 BEGIN
- LTEXT "48 kHz   /   Stereo   /   WASAPI shared",-1,10,8,232,12
+ LTEXT "48 kHz   /   Stereo   /   ASIO auto (128, 256)",-1,10,8,232,12
  GROUPBOX "ASIO buffer (samples)",-1,8,23,236,48
 
  AUTORADIOBUTTON "128",201,16,38,44,12,WS_GROUP
