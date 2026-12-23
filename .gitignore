@@ -1,0 +1,22 @@
+# MSVC and Windows SDK outputs
+*.dll
+*.exe
+*.exp
+*.ilk
+*.lib
+*.obj
+*.pdb
+*.res
+*.tlog
+*.log
+.vs/
+x64/
+Debug/
+Release/
+
+# Local snapshots and release packages
+/backup-*/
+/dist/
+*.zip
+Thumbs.db
+Desktop.ini

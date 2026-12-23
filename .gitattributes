@@ -1,0 +1,8 @@
+* text=auto
+*.cmd text eol=crlf
+*.cpp text eol=lf
+*.inc text eol=lf linguist-language=C++
+*.rc text eol=crlf
+*.md text eol=lf
+*.svg text eol=lf
+*.yml text eol=lf
