@@ -8,16 +8,18 @@ mod wasapi;
 use asio::*;
 use engine::*;
 use std::{
+    os::windows::io::AsRawHandle,
     ptr::null_mut,
     sync::{
-        atomic::{AtomicU32, Ordering::*},
+        atomic::{AtomicU32, AtomicU8, Ordering::*},
         Arc, Mutex,
     },
     thread::{self, JoinHandle},
 };
 use windows::core::GUID;
-use windows_sys::Win32::Foundation::{
-    CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER,
+use windows_sys::Win32::{
+    Foundation::{CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, E_NOINTERFACE, E_POINTER},
+    System::{LibraryLoader::*, Threading::WaitForSingleObject},
 };
 
 const BAD: i32 = -997;
@@ -59,15 +61,69 @@ static API: Asio = Asio {
     output_ready,
 };
 
+const START_MS: u32 = 5000;
+const GRACE_MS: u32 = 1000;
+// Workers stuck in an external driver call. They keep the device, so no
+// instance may open it again until they return.
+static STALLED: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
+fn device_busy() -> bool {
+    let mut list = STALLED.lock().unwrap();
+    list.retain(|handle| !handle.is_finished());
+    !list.is_empty()
+}
+/// Counts a worker as a live COM object while its thread runs our code.
+struct Alive;
+impl Alive {
+    fn new() -> Self {
+        OBJECTS.fetch_add(1, SeqCst);
+        Self
+    }
+}
+impl Drop for Alive {
+    fn drop(&mut self) {
+        OBJECTS.fetch_sub(1, SeqCst);
+    }
+}
+/// Keep this module mapped until the process exits. A detached thread may
+/// still return into it after the host has released its last reference.
+fn pin_module() {
+    let mut module = null_mut();
+    unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            pin_module as *const u16,
+            &mut module,
+        );
+    }
+}
 struct Worker {
     quit: Arc<Event>,
+    ready: Arc<Event>,
+    phase: Arc<AtomicU8>,
+    stats: Arc<Stats>,
     handle: JoinHandle<()>,
 }
 impl Worker {
+    fn current(&self) -> bool {
+        self.handle.thread().id() == thread::current().id()
+    }
+    /// On return the worker has either exited or can no longer call the host.
     fn stop(self) {
+        let phase = self.phase.swap(CANCELLED, AcqRel);
         self.quit.signal();
-        if self.handle.thread().id() != thread::current().id() {
+        if phase == STARTING {
+            // Also wake a start() that is still waiting on another thread.
+            self.stats.fail(ABORTED);
+            self.ready.signal();
+        }
+        let exited = !self.current()
+            && (phase == ONLINE
+                || unsafe { WaitForSingleObject(self.handle.as_raw_handle(), GRACE_MS) } == 0);
+        if exited {
             let _ = self.handle.join();
+        } else {
+            pin_module();
+            STALLED.lock().unwrap().push(self.handle);
         }
     }
 }
@@ -259,6 +315,12 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
         let Some(buf) = s.buffers.clone() else {
             return INVALID;
         };
+        if device_busy() {
+            s.stats = Arc::default();
+            s.stats.status.store(PENDING, Relaxed);
+            s.stats.fail(BUSY);
+            return FAILED;
+        }
         let (Ok(quit), Ok(ready)) = (Event::new(true), Event::new(true)) else {
             return FAILED;
         };
@@ -268,17 +330,28 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
         stats.status.store(PENDING, Relaxed);
         let notify = buf.cb.msg;
         let engine = Engine::new(buf, stats.clone(), quit.clone(), ready.clone());
-        let Ok(handle) = thread::Builder::new()
-            .name("Pulse".into())
-            .spawn(move || engine.run())
-        else {
+        let phase = engine.phase.clone();
+        let alive = Alive::new();
+        let Ok(handle) = thread::Builder::new().name("Pulse".into()).spawn(move || {
+            let _alive = alive;
+            engine.run()
+        }) else {
             return FAILED;
         };
         s.stats = stats.clone();
-        s.worker = Some(Worker { quit, handle });
+        s.worker = Some(Worker {
+            quit,
+            ready: ready.clone(),
+            phase,
+            stats: stats.clone(),
+            handle,
+        });
         (ready, stats, notify)
     };
-    if !ready.wait(5000) || stats.status.load(Relaxed) != 0 {
+    // Only online() clears PENDING. A timeout leaves it in place.
+    ready.wait(START_MS);
+    if stats.status.load(Relaxed) != 0 {
+        stats.fail(TIMEOUT);
         stop(p);
         return FAILED;
     }
@@ -301,7 +374,7 @@ unsafe fn halt(p: Ptr, clear: bool) -> i32 {
         return INVALID;
     }
     if let Some(worker) = s.worker.take() {
-        if worker.handle.thread().id() == thread::current().id() {
+        if worker.current() {
             s.worker = Some(worker);
             return INVALID;
         }

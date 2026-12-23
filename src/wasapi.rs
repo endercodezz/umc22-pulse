@@ -319,7 +319,9 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
     sink.GetBuffer(goal as u32)?;
     sink.ReleaseBuffer(goal as u32, AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)?;
     out.0.Start()?;
-    e.online();
+    if !e.online() {
+        return Ok(());
+    }
     let waits = [e.quit.0, tick.0, capture.0];
     let waits = &waits[..if input.is_some() { 3 } else { 2 }];
     let mut watchdog = Watchdog::new();

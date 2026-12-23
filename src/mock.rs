@@ -1,13 +1,13 @@
 //! In-process ASIO device for start/stop and callback lifetime tests.
-use crate::engine::Event;
+use crate::engine::{Event, BUSY, TIMEOUT};
 use crate::{asio::*, API};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering::*},
-        Arc,
+        Arc, Mutex, MutexGuard,
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use windows::core::{IUnknown, Interface};
 
@@ -56,7 +56,15 @@ unsafe extern "system" fn create(
     }
     0
 }
+/// While set, start() hangs like a stuck vendor driver.
+static GATE: Mutex<Option<Arc<Event>>> = Mutex::new(None);
+static ENTERED: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn start(p: Ptr) -> i32 {
+    ENTERED.fetch_add(1, SeqCst);
+    let gate = GATE.lock().unwrap().clone();
+    if let Some(gate) = gate {
+        assert!(gate.wait(60000));
+    }
     let d = device(p);
     let stop = d.stop.clone();
     let swap = { d.callbacks.swap }.unwrap();
@@ -103,8 +111,119 @@ static CALLS: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn count(_: i32, _: i32) {
     CALLS.fetch_add(1, Relaxed);
 }
+// The device, the module reference count and the counters are process-wide.
+static SERIAL: Mutex<()> = Mutex::new(());
+fn serial() -> MutexGuard<'static, ()> {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    CALLS.store(0, SeqCst);
+    ENTERED.store(0, SeqCst);
+    guard
+}
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !done() {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+unsafe fn open_host(cb: &Callbacks) -> Ptr {
+    let p = crate::Object::alloc(false);
+    let mut b = stereo();
+    assert_eq!((API.create)(p, b.as_mut_ptr(), 2, 128, cb), 0);
+    p
+}
+fn hold() -> Arc<Event> {
+    let gate = Arc::new(Event::new(true).unwrap());
+    *GATE.lock().unwrap() = Some(gate.clone());
+    gate
+}
+unsafe fn status(p: Ptr) -> i32 {
+    crate::object(p)
+        .state
+        .lock()
+        .unwrap()
+        .stats
+        .status
+        .load(SeqCst)
+}
+unsafe fn plays(p: Ptr) {
+    let before = CALLS.load(SeqCst);
+    assert_eq!((API.start)(p), 0);
+    until("stream runs", || CALLS.load(SeqCst) >= before + 3);
+    assert_eq!((API.stop)(p), 0);
+    silent();
+}
+fn silent() {
+    let calls = CALLS.load(SeqCst);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(CALLS.load(SeqCst), calls, "late callback");
+}
+#[test]
+fn hung_start_is_bounded_and_recovers() {
+    let _serial = serial();
+    unsafe {
+        let cb = Callbacks {
+            swap: Some(count),
+            ..Default::default()
+        };
+        let p = open_host(&cb);
+        let gate = hold();
+        let begin = Instant::now();
+        assert_ne!((API.start)(p), 0);
+        assert!(begin.elapsed() < Duration::from_secs(7));
+        assert_eq!(status(p), TIMEOUT);
+        // The stuck worker still owns the device: no instance may reopen it.
+        let begin = Instant::now();
+        assert_ne!((API.start)(p), 0);
+        assert_eq!(status(p), BUSY);
+        assert_eq!((API.dispose)(p), 0);
+        assert_eq!((API.release)(p), 0);
+        let p = open_host(&cb);
+        assert_ne!((API.start)(p), 0);
+        assert!(begin.elapsed() < Duration::from_secs(1));
+        assert_eq!(ENTERED.load(SeqCst), 1);
+        assert_eq!((API.release)(p), 0);
+        // Without any host object the worker alone keeps the module in use.
+        assert_ne!(crate::DllCanUnloadNow(), 0);
+        *GATE.lock().unwrap() = None;
+        gate.signal();
+        until("worker exits", || crate::DllCanUnloadNow() == 0);
+        until("device is free", || !crate::device_busy());
+        assert_eq!(CALLS.load(SeqCst), 0, "late callback");
+        let p = open_host(&cb);
+        plays(p);
+        assert_eq!((API.release)(p), 0);
+        assert_eq!(crate::DllCanUnloadNow(), 0);
+    }
+}
+#[test]
+fn stop_interrupts_hung_start() {
+    let _serial = serial();
+    unsafe {
+        let p = open_host(&Callbacks {
+            swap: Some(count),
+            ..Default::default()
+        });
+        let gate = hold();
+        let addr = p as usize;
+        let begin = Instant::now();
+        let starter = thread::spawn(move || (API.start)(addr as Ptr));
+        until("driver start entered", || ENTERED.load(SeqCst) == 1);
+        assert_eq!((API.stop)(p), 0);
+        assert_ne!(starter.join().unwrap(), 0);
+        assert!(begin.elapsed() < Duration::from_secs(4));
+        *GATE.lock().unwrap() = None;
+        gate.signal();
+        until("device is free", || !crate::device_busy());
+        assert_eq!(CALLS.load(SeqCst), 0, "late callback");
+        plays(p);
+        assert_eq!((API.release)(p), 0);
+        assert_eq!(crate::DllCanUnloadNow(), 0);
+    }
+}
 #[test]
 fn start_stop_restart() {
+    let _serial = serial();
     unsafe {
         assert_eq!(crate::DllCanUnloadNow(), 0);
         let p = crate::Object::alloc(false);
