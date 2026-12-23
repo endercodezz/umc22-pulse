@@ -32,9 +32,12 @@ pub const ONLINE: u8 = 1;
 /// The owner stopped the worker. It must not enter the host again after this
 /// phase unless it was already ONLINE and the owner joins it.
 pub const CANCELLED: u8 = 2;
-/// The stream failed and released the device. The worker only delivers the
-/// reset request, so the host may stop, dispose and restart from inside it.
+/// The stream failed and released the device. The host has not been asked for a
+/// reset yet, and a stop in this phase withdraws the request.
 pub const ENDED: u8 = 3;
+/// The worker is delivering the reset request, its last call to the host. The
+/// host may stop, dispose and restart from inside it.
+pub const RESETTING: u8 = 4;
 pub struct Event(pub Ptr);
 // Kernel events may be signalled and waited on by different threads.
 unsafe impl Sync for Event {}
@@ -239,17 +242,20 @@ impl Engine {
             started: false,
         }
     }
+    fn advance(&self, from: u8, to: u8) -> bool {
+        self.phase
+            .compare_exchange(from, to, AcqRel, Acquire)
+            .is_ok()
+    }
     /// Enter the running phase. False means that the host already gave up on
     /// this start: release the device without calling the host.
     #[must_use]
     pub fn online(&mut self) -> bool {
-        if self
-            .phase
-            .compare_exchange(STARTING, ONLINE, AcqRel, Acquire)
-            .is_err()
-        {
+        if !self.advance(STARTING, ONLINE) {
             return false;
         }
+        #[cfg(test)]
+        crate::mock::pause(crate::mock::Point::Online);
         self.started = true;
         self.stats.status.store(0, Relaxed);
         self.ready.signal();
@@ -319,15 +325,17 @@ impl Engine {
                 AvRevertMmThreadCharacteristics(task);
             }
             // Last step: the device is closed and this thread has no more work.
-            // A stop that wins this race makes the request unnecessary.
-            if failed
-                && self
-                    .phase
-                    .compare_exchange(ONLINE, ENDED, AcqRel, Acquire)
-                    .is_ok()
-            {
+            // A stop that wins either race makes the request unnecessary.
+            if failed && self.advance(ONLINE, ENDED) {
+                #[cfg(test)]
+                crate::mock::pause(crate::mock::Point::Ended);
                 if let Some(msg) = self.buffers.cb.msg {
-                    msg(3, 0, null_mut(), null_mut());
+                    // Keep the claim next to the call. From here on stop() treats
+                    // the handler as entered: it cannot tell a handler that waits
+                    // for the caller of stop() from one about to run.
+                    if self.advance(ENDED, RESETTING) {
+                        msg(3, 0, null_mut(), null_mut());
+                    }
                 }
             }
         }

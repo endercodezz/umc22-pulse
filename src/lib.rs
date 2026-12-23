@@ -108,7 +108,7 @@ impl Worker {
         self.handle.thread().id() == thread::current().id()
     }
     fn ended(&self) -> bool {
-        self.phase.load(Acquire) == ENDED
+        matches!(self.phase.load(Acquire), ENDED | RESETTING)
     }
     /// On return the worker has exited or can make no new calls to the host.
     /// `grace` limits the wait for a startup or a reset request in progress.
@@ -129,7 +129,7 @@ impl Worker {
         } else {
             pin_module();
             // An ended worker has already released the device.
-            if phase != ENDED {
+            if !matches!(phase, ENDED | RESETTING) {
                 STALLED.lock().unwrap().push(self.handle);
             }
         }
@@ -315,7 +315,7 @@ unsafe extern "system" fn error(p: Ptr, out: *mut u8) {
     text.as_ptr().copy_to(out, text.len());
 }
 unsafe extern "system" fn start(p: Ptr) -> i32 {
-    let (ready, stats, notify) = {
+    let (ready, phase, stats, notify) = {
         let mut s = object(p).state.lock().unwrap();
         if s.stopping || s.worker.as_ref().is_some_and(|w| !w.ended()) {
             return INVALID;
@@ -354,16 +354,28 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
         s.worker = Some(Worker {
             quit,
             ready: ready.clone(),
-            phase,
+            phase: phase.clone(),
             stats: stats.clone(),
             handle,
         });
-        (ready, stats, notify)
+        (ready, phase, stats, notify)
     };
-    // Only online() clears PENDING. A timeout leaves it in place.
-    ready.wait(START_MS);
+    if !ready.wait(START_MS) {
+        // One transition decides between the timeout and going online.
+        if phase
+            .compare_exchange(STARTING, CANCELLED, AcqRel, Acquire)
+            .is_ok()
+        {
+            #[cfg(test)]
+            mock::pause(mock::Point::TimedOut);
+            stats.fail(TIMEOUT);
+        } else {
+            // The winner, online() or stop(), is about to publish the status.
+            ready.wait(u32::MAX);
+        }
+    }
+    // Only online() replaces PENDING with success.
     if stats.status.load(Relaxed) != 0 {
-        stats.fail(TIMEOUT);
         halt(p, false, Some(&stats));
         return FAILED;
     }

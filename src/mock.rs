@@ -1,5 +1,5 @@
 //! In-process ASIO device for start/stop and callback lifetime tests.
-use crate::engine::{Event, BUSY, TIMEOUT};
+use crate::engine::{Event, BUSY, PENDING, TIMEOUT};
 use crate::{asio::*, API};
 use std::{
     sync::{
@@ -116,6 +116,37 @@ pub fn open() -> Result<IUnknown, i32> {
         worker: None,
     });
     Ok(unsafe { IUnknown::from_raw(Box::into_raw(d).cast()) })
+}
+/// Places where a test can hold a thread to force a particular interleaving.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Point {
+    /// The worker went online but has not published the status yet.
+    Online,
+    /// The worker published the failure but has not requested a reset yet.
+    Ended,
+    /// start() timed out but has not published the status yet.
+    TimedOut,
+}
+struct Barrier {
+    reached: Event,
+    go: Event,
+}
+static BARRIER: Mutex<Option<(Point, Arc<Barrier>)>> = Mutex::new(None);
+/// Hold the next thread that arrives at `point` until `go` is signalled.
+fn arm(point: Point) -> Arc<Barrier> {
+    let barrier = Arc::new(Barrier {
+        reached: Event::new(true).unwrap(),
+        go: Event::new(true).unwrap(),
+    });
+    *BARRIER.lock().unwrap() = Some((point, barrier.clone()));
+    barrier
+}
+pub fn pause(point: Point) {
+    let armed = BARRIER.lock().unwrap().take_if(|(at, _)| *at == point);
+    if let Some((_, barrier)) = armed {
+        barrier.reached.signal();
+        assert!(barrier.go.wait(60000));
+    }
 }
 static CALLS: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn count(_: i32, _: i32) {
@@ -234,8 +265,8 @@ fn stop_interrupts_hung_start() {
 static HOST: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RESETS: AtomicUsize = AtomicUsize::new(0);
 static RESULT: AtomicI32 = AtomicI32::new(0);
-/// Fail a running stream and wait until the host receives the reset request.
-unsafe fn fail_stream(msg: Message) -> Ptr {
+/// Start a stream that fails soon after going online.
+unsafe fn start_failing(msg: Message) -> Ptr {
     RESETS.store(0, SeqCst);
     RESULT.store(i32::MIN, SeqCst);
     let p = open_host(&Callbacks {
@@ -246,6 +277,11 @@ unsafe fn fail_stream(msg: Message) -> Ptr {
     HOST.store(p, SeqCst);
     FAULT.store(true, SeqCst);
     assert_eq!((API.start)(p), 0);
+    p
+}
+/// Fail a running stream and wait until the host receives the reset request.
+unsafe fn fail_stream(msg: Message) -> Ptr {
+    let p = start_failing(msg);
     until("reset request", || RESETS.load(SeqCst) == 1);
     p
 }
@@ -352,6 +388,83 @@ fn stop_does_not_deadlock_with_reset_handler() {
         plays(p);
         assert_eq!((API.release)(p), 0);
         until("module is free", || crate::DllCanUnloadNow() == 0);
+    }
+}
+#[test]
+fn no_reset_after_release() {
+    let _serial = serial();
+    unsafe {
+        let barrier = arm(Point::Ended);
+        let p = start_failing(defer);
+        assert!(barrier.reached.wait(10000));
+        // The worker is preempted for longer than stop() is willing to wait.
+        assert_eq!((API.stop)(p), 0);
+        assert_eq!((API.dispose)(p), 0);
+        assert_eq!((API.release)(p), 0);
+        assert_eq!(RESETS.load(SeqCst), 0);
+        barrier.go.signal();
+        until("module is free", || crate::DllCanUnloadNow() == 0);
+        assert_eq!(RESETS.load(SeqCst), 0, "reset after release");
+    }
+}
+#[test]
+fn online_beats_timeout() {
+    let _serial = serial();
+    unsafe {
+        let p = open_host(&Callbacks {
+            swap: Some(count),
+            ..Default::default()
+        });
+        let barrier = arm(Point::Online);
+        let addr = p as usize;
+        let begin = Instant::now();
+        let starter = thread::spawn(move || (API.start)(addr as Ptr));
+        assert!(barrier.reached.wait(10000));
+        // Hold the worker past the deadline, before it reports success.
+        let deadline = Duration::from_millis(crate::START_MS as u64 + 500);
+        thread::sleep(deadline.saturating_sub(begin.elapsed()));
+        let status_before = status(p);
+        let returned = starter.is_finished();
+        barrier.go.signal();
+        assert_eq!(starter.join().unwrap(), 0);
+        assert_eq!(status_before, PENDING);
+        assert!(!returned);
+        assert_eq!(status(p), 0);
+        until("stream runs", || CALLS.load(SeqCst) >= 3);
+        assert_eq!((API.stop)(p), 0);
+        silent();
+        assert_eq!((API.release)(p), 0);
+        assert_eq!(crate::DllCanUnloadNow(), 0);
+    }
+}
+#[test]
+fn timeout_beats_online() {
+    let _serial = serial();
+    unsafe {
+        let p = open_host(&Callbacks {
+            swap: Some(count),
+            ..Default::default()
+        });
+        let gate = hold();
+        let barrier = arm(Point::TimedOut);
+        let addr = p as usize;
+        let starter = thread::spawn(move || (API.start)(addr as Ptr));
+        assert!(barrier.reached.wait(10000));
+        // The driver recovers after the deadline, before start() cleans up.
+        *GATE.lock().unwrap() = None;
+        gate.signal();
+        until("worker exits", || {
+            let state = crate::object(p).state.lock().unwrap();
+            state.worker.as_ref().unwrap().handle.is_finished()
+        });
+        barrier.go.signal();
+        assert_ne!(starter.join().unwrap(), 0);
+        assert_eq!(status(p), TIMEOUT);
+        assert_eq!(CALLS.load(SeqCst), 0, "late callback");
+        assert!(!crate::device_busy());
+        plays(p);
+        assert_eq!((API.release)(p), 0);
+        assert_eq!(crate::DllCanUnloadNow(), 0);
     }
 }
 #[test]
