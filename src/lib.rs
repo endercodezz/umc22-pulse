@@ -282,7 +282,10 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
         stop(p);
         return FAILED;
     }
-    if stats.direct_out.load(Relaxed) != 0 {
+    if stats.direct_out.load(Relaxed) != 0
+        || stats.render_period.load(Relaxed) != 0
+        || stats.capture_period.load(Relaxed) != 0
+    {
         if let Some(msg) = notify {
             if msg(1, 6, null_mut(), null_mut()) != 0 {
                 msg(6, 0, null_mut(), null_mut());

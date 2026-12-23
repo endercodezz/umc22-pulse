@@ -13,6 +13,21 @@ use windows_sys::{
 };
 const KEY: *const u16 = w!("Software\\UMC22 Pulse");
 const VALUE: *const u16 = w!("Profile");
+pub fn windows_audio() -> bool {
+    let mut value = 0u32;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            KEY,
+            w!("WindowsAudio"),
+            RRF_RT_REG_DWORD,
+            null_mut(),
+            (&mut value as *mut u32).cast(),
+            &mut 4,
+        ) == 0
+            && value == 1
+    }
+}
 pub fn profile() -> u32 {
     let mut value = 0u32;
     let ok = unsafe {

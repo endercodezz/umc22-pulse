@@ -17,7 +17,7 @@
 
 ## Как начать
 
-1. Подключите UMC22 и оставьте установленным **Behringer USB WDM 2.8.40**. Для прямого подключения Pulse использует штатный **BEHRINGER USB AUDIO**. Выставьте на нём **48 кГц**.
+1. Подключите UMC22 и выберите 48 кГц. Для прямого ASIO нужен Behringer 2.8.40. В сборке из исходников доступна экспериментальная поддержка USB-аудиодрайвера Microsoft через [общий режим Windows](technical.ru.md#wasapi).
 2. Распакуйте пакет `UMC22-Pulse-4.0-win-x64.zip` или [соберите DLL](#разработка). Версия 4.0 заменяет установленную копию Pulse. Для возврата сохраните [пакет 3.5](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) и запустите его `Install.cmd` при закрытой FL Studio.
 3. Сохраните проект и закройте FL Studio. Запустите `Install.cmd` **от имени администратора**. Скрипт копирует неподписанную DLL в `Program Files\UMC22 Pulse` и регистрирует её для всех пользователей.
 4. Откройте FL Studio x64 → **F10 → Audio**. Выберите **UMC22 Pulse** и **48000 Hz**. В **Show ASIO panel** выберите **256**, включите **MIC/LINE + Instrument** и нажмите **Apply**.

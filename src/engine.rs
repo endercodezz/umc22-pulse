@@ -59,6 +59,8 @@ pub struct Stats {
     pub jumps: AtomicU32,
     pub slow: AtomicU32,
     pub extra: AtomicU32,
+    pub render_period: AtomicU32,
+    pub capture_period: AtomicU32,
     pub direct_in: AtomicU32,
     pub direct_out: AtomicU32,
     pub frames: AtomicU64,
@@ -66,9 +68,21 @@ pub struct Stats {
     pub status: AtomicI32,
 }
 impl Stats {
+    pub fn period(&self) -> usize {
+        match self.render_period.load(Relaxed) {
+            0 => 480,
+            v => v as usize,
+        }
+    }
+    pub fn input_reserve(&self, n: usize) -> usize {
+        match self.capture_period.load(Relaxed) {
+            0 => reserve(n),
+            v => 2 * v as usize,
+        }
+    }
     pub fn target(&self, n: usize) -> usize {
         if n < 512 {
-            960 + self.extra.load(Relaxed) as usize
+            2 * self.period() + self.extra.load(Relaxed) as usize
         } else {
             2 * n + 960
         }
@@ -77,7 +91,7 @@ impl Stats {
         let mut a = self.direct_in.load(Relaxed) as usize;
         let mut b = self.direct_out.load(Relaxed) as usize;
         if a == 0 {
-            a = n + reserve(n)
+            a = n + self.input_reserve(n)
         }
         if b == 0 {
             b = self.target(n) + DELAY + n / 2
@@ -239,7 +253,11 @@ impl Engine {
             let result = if hr.is_err() {
                 Err(hr.0)
             } else {
-                let mut result = crate::native::run(&mut self);
+                let mut result = if !cfg!(test) && crate::panel::windows_audio() {
+                    Err(FAIL)
+                } else {
+                    crate::native::run(&mut self)
+                };
                 if !cfg!(test) && result.is_err() && !self.started && !self.quit.wait(0) {
                     result = crate::wasapi::run(&mut self).map_err(|e| e.code().0);
                 }

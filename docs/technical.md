@@ -16,19 +16,11 @@ The manufacturer's driver callback only transfers samples. The Pulse thread asse
 
 ### WASAPI shared
 
-If direct ASIO fails to start, Pulse tries to open Windows audio devices in shared mode. The mix format must be stereo, 48 kHz, 32-bit floating point. Both queues have extra capacity at buffer sizes of 512 samples and above.
+In a source build, set DWORD `WindowsAudio` to 1 under `HKCU\Software\UMC22 Pulse` to skip Behringer ASIO. Delete the value to restore automatic selection. Restart the host. This setting does not replace the Windows USB driver.
 
-The [WASAPI module](../src/wasapi.rs) checks active output and input devices separately. It only requires an input if the host requests capture. Pulse looks for device names containing `UMC22`, `BEHRINGER USB WDM AUDIO` or `BEHRINGER USB AUDIO`, ignoring case. Startup fails unless exactly one device matches in each required direction. To check the names, run this command in PowerShell.
+Pulse pairs active endpoints with USB containers for `VID_08BB&PID_2902`. Capture and playback must belong to the same card. Ambiguous matches fail. Other products with the same chipset may share this ID.
 
-```powershell
-Get-PnpDevice -Class AudioEndpoint -PresentOnly |
-    Select-Object FriendlyName, InstanceId |
-    Format-List
-```
-
-If you have several similar interfaces, leave only the one you want connected. A device name alone cannot identify the exact model reliably. You can now change USB ports without rebuilding Pulse.
-
-To switch back to direct ASIO, release the interface in other applications and reselect Pulse in the host.
+The Windows mix format must be stereo float32 at 48 kHz. For 128 and 256 sample blocks Pulse requests a short IAudioClient3 period starting at 3 ms, falling back to regular shared mode if unavailable. Actual latency depends on the device and queue depths.
 
 <a id="counters"></a>
 

@@ -1,9 +1,9 @@
 use crate::engine::*;
 use std::{collections::VecDeque, ptr::null_mut, sync::atomic::Ordering::Relaxed};
 use windows::{
-    core::{Result, GUID},
+    core::{Interface, Result, GUID},
     Win32::{
-        Devices::FunctionDiscovery::PKEY_Device_FriendlyName,
+        Devices::FunctionDiscovery::PKEY_Device_ContainerId,
         Foundation::{E_FAIL, HANDLE},
         Media::Audio::*,
         System::Com::*,
@@ -11,41 +11,106 @@ use windows::{
 };
 use windows_sys::Win32::System::Threading::WaitForMultipleObjects;
 
-fn matches_device(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name.contains("UMC22")
-        || name.contains("BEHRINGER USB WDM AUDIO")
-        || name.contains("BEHRINGER USB AUDIO")
+// USB Audio CODEC is a generic display name. Pair both endpoints to one
+// physical PCM2902 container, even after a driver change or localization.
+fn containers() -> Vec<String> {
+    use windows_sys::{w, Win32::System::Registry::*};
+    let mut ids = Vec::new();
+    unsafe {
+        let mut key = null_mut();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            w!("SYSTEM\\CurrentControlSet\\Enum\\USB\\VID_08BB&PID_2902"),
+            0,
+            KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE,
+            &mut key,
+        ) != 0
+        {
+            return ids;
+        }
+        for index in 0.. {
+            let mut sub = [0u16; 256];
+            if RegEnumKeyExW(
+                key,
+                index,
+                sub.as_mut_ptr(),
+                &mut 255,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            ) != 0
+            {
+                break;
+            }
+            let mut id = [0u16; 40];
+            if RegGetValueW(
+                key,
+                sub.as_ptr(),
+                w!("ContainerID"),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                id.as_mut_ptr().cast(),
+                &mut 80,
+            ) == 0
+            {
+                let v = String::from_utf16_lossy(&id[..38]);
+                if v.starts_with('{')
+                    && v.ends_with('}')
+                    && v != "{00000000-0000-0000-0000-000000000000}"
+                {
+                    ids.push(v);
+                }
+            }
+        }
+        RegCloseKey(key);
+    }
+    ids
 }
-unsafe fn endpoint(devices: &IMMDeviceEnumerator, flow: EDataFlow) -> Result<IMMDevice> {
+fn matches_device(ids: &[String], id: &str) -> bool {
+    ids.iter().any(|v| v.eq_ignore_ascii_case(id))
+}
+unsafe fn endpoint(
+    devices: &IMMDeviceEnumerator,
+    flow: EDataFlow,
+    ids: &[String],
+) -> Result<(IMMDevice, String)> {
     let list = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
     let mut found = None;
     for i in 0..list.GetCount()? {
         let device = list.Item(i)?;
-        let Ok(name) = device
+        let Ok(value) = device
             .OpenPropertyStore(STGM_READ)
-            .and_then(|store| store.GetValue(&PKEY_Device_FriendlyName))
+            .and_then(|store| store.GetValue(&PKEY_Device_ContainerId))
         else {
             continue;
         };
-        if matches_device(&name.to_string()) {
-            // Never silently route to a default microphone or guess between two cards.
+        let id = value.to_string();
+
+        if matches_device(ids, &id) {
             if found.is_some() {
                 return Err(E_FAIL.into());
             }
-            found = Some(device);
+            found = Some((device, id));
         }
     }
     found.ok_or(E_FAIL.into())
 }
+fn short_period(min: u32, step: u32, max: u32) -> Option<u32> {
+    if step == 0 || step > 480 || min >= 480 {
+        return None;
+    }
+    let period = min.max(144).div_ceil(step) * step;
+    (period < 480 && period <= max).then_some(period)
+}
 unsafe fn open(
-    devices: &IMMDeviceEnumerator,
-    flow: EDataFlow,
+    dev: IMMDevice,
     event: &Event,
     frames: usize,
+    period: &std::sync::atomic::AtomicU32,
+    low: bool,
 ) -> Result<IAudioClient> {
-    let dev = endpoint(devices, flow)?;
-    let client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
+    let mut client: IAudioClient = dev.Activate(CLSCTX_ALL, None)?;
     let fmt = client.GetMixFormat()?;
     let f = *fmt;
     let float = f.wFormatTag == 3
@@ -59,14 +124,37 @@ unsafe fn open(
         && f.wBitsPerSample == 32
         && f.nBlockAlign == 8
     {
-        client.Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            frames as i64 * 10000000 / 48000,
-            0,
-            fmt,
-            None,
-        )
+        // A shared endpoint may be locked to another period by a running app.
+        // Retry with a fresh client and the normal shared buffer in that case.
+        let fast = || -> Result<u32> {
+            if !low {
+                return Err(E_FAIL.into());
+            }
+            let c = client.cast::<IAudioClient3>()?;
+            let (mut default, mut step, mut min, mut max) = (0, 0, 0, 0);
+            c.GetSharedModeEnginePeriod(fmt, &mut default, &mut step, &mut min, &mut max)?;
+            let p = short_period(min, step, max).ok_or(E_FAIL)?;
+            c.InitializeSharedAudioStream(AUDCLNT_STREAMFLAGS_EVENTCALLBACK, p, fmt, None)?;
+            Ok(p)
+        };
+        if let Ok(p) = fast() {
+            period.store(p, Relaxed);
+            Ok(())
+        } else {
+            (|| -> Result<()> {
+                if low {
+                    client = dev.Activate(CLSCTX_ALL, None)?;
+                }
+                client.Initialize(
+                    AUDCLNT_SHAREMODE_SHARED,
+                    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                    frames as i64 * 10000000 / 48000,
+                    0,
+                    fmt,
+                    None,
+                )
+            })()
+        }
     } else {
         Err(AUDCLNT_E_UNSUPPORTED_FORMAT.into())
     };
@@ -123,7 +211,7 @@ impl Capture {
     }
     fn mix(&mut self, e: &mut Engine) {
         let n = e.buffers.n;
-        if self.fifo.len() >= n + reserve(n) {
+        if self.fifo.len() >= n + e.stats.input_reserve(n) {
             self.primed = true;
         }
         if self.primed && self.fifo.len() < n {
@@ -145,10 +233,23 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
     let capture = Event::new(false).map_err(|_| E_FAIL)?;
     let n = e.buffers.n;
     let stats = e.stats.clone();
-    let out = Stream(open(&devices, eRender, &tick, stats.target(n).max(1440))?);
+    let (render, id) = endpoint(&devices, eRender, &containers())?;
+    let out = Stream(open(
+        render,
+        &tick,
+        stats.target(n).max(1440),
+        &stats.render_period,
+        n < 512,
+    )?);
     let sink: IAudioRenderClient = out.0.GetService()?;
     let input = if e.buffers.recording() {
-        let stream = Stream(open(&devices, eCapture, &capture, 4800)?);
+        let stream = Stream(open(
+            endpoint(&devices, eCapture, &[id])?.0,
+            &capture,
+            4800,
+            &stats.capture_period,
+            n < 512,
+        )?);
         let src: IAudioCaptureClient = stream.0.GetService()?;
         stream.0.Start()?;
         Some((stream, src))
@@ -156,9 +257,10 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
         None
     };
     let capacity = out.0.GetBufferSize()? as usize;
-    let adaptive = n < 512 && capacity >= 1440;
+    let period = stats.period();
+    let adaptive = n < 512 && capacity >= 3 * period;
     let mut goal = if adaptive {
-        1440
+        3 * period
     } else {
         capacity.min(stats.target(n))
     };
@@ -192,12 +294,12 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
         let pad = out.0.GetCurrentPadding()? as usize;
         if adaptive {
             if stats.events.load(Relaxed) < 24 {
-                if pad < 960 {
-                    stats.extra.store(480, Relaxed);
+                if pad < 2 * period {
+                    stats.extra.store(period as u32, Relaxed);
                 }
             } else {
                 if pad == 0 {
-                    stats.extra.store(480, Relaxed);
+                    stats.extra.store(period as u32, Relaxed);
                 }
                 goal = stats.target(n);
             }
@@ -221,8 +323,8 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
         if pad == 0 {
             stats.empty.fetch_add(1, Relaxed);
             if adaptive {
-                stats.extra.store(480, Relaxed);
-                goal = 1440;
+                stats.extra.store(period as u32, Relaxed);
+                goal = 3 * period;
             }
         }
         stats.minimum.fetch_min(pad, Relaxed);
@@ -234,8 +336,10 @@ pub unsafe fn run(e: &mut Engine) -> Result<()> {
 }
 #[test]
 fn discovery() {
-    assert!(matches_device("Лин. вход (BEHRINGER USB WDM AUDIO 2.8.40)"));
-    assert!(!matches_device("Steam Streaming Microphone"));
+    let ids = ["{ABCD}".to_string()];
+    assert!(matches_device(&ids, "{abcd}"));
+    assert!(!matches_device(&ids, "USB Audio CODEC"));
+    assert!(!matches_device(&ids, "{other}"));
 }
 #[test]
 #[ignore = "enumerates local endpoints without starting audio"]
@@ -246,7 +350,7 @@ fn enumerate_card() {
             let d: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
             for flow in [eRender, eCapture] {
-                endpoint(&d, flow).unwrap();
+                endpoint(&d, flow, &containers()).unwrap();
             }
         }
         CoUninitialize();
@@ -291,4 +395,13 @@ fn capture_primes_recovers_and_counts_once() {
         q.mix(&mut e);
         assert!(q.primed);
     }
+}
+
+#[test]
+fn respects_engine_constraints() {
+    assert_eq!(short_period(48, 48, 480), Some(144));
+    assert_eq!(short_period(192, 96, 480), Some(192));
+    assert_eq!(short_period(480, 48, 480), None);
+    assert_eq!(short_period(48, 0, 480), None);
+    assert_eq!(short_period(128, 128, 192), None);
 }

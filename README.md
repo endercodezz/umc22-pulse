@@ -17,7 +17,7 @@
 
 ## Getting started
 
-1. Connect the UMC22 and keep **Behringer USB WDM 2.8.40** installed. Pulse uses the manufacturer's **BEHRINGER USB AUDIO** driver for direct ASIO. Set it to **48 kHz**.
+1. Connect the UMC22 at 48 kHz. Direct ASIO requires Behringer 2.8.40. Source builds include experimental support for Microsoft USB Audio via [Windows shared mode](docs/technical.md#wasapi).
 2. Extract `UMC22-Pulse-4.0-win-x64.zip` or [build the DLL from source](#build-from-source). Installing 4.0 replaces the previous copy of Pulse. Keep the [3.5 package](https://github.com/timrogoz5-afk/umc22-pulse/releases/download/v3.5/UMC22-Pulse-3.5-win-x64.zip) in case you need to roll back. To restore 3.5, close FL Studio and run `Install.cmd` from that package.
 3. Save your project and close FL Studio. Run `Install.cmd` **as administrator**. It copies an unsigned DLL to `Program Files\UMC22 Pulse` and registers it for all users.
 4. In FL Studio x64, go to **F10 → Audio**. Choose **UMC22 Pulse** and **48000 Hz**. Click **Show ASIO panel**, select **256**, enable **MIC/LINE + Instrument** and click **Apply**.
