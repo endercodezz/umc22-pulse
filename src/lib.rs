@@ -107,8 +107,13 @@ impl Worker {
     fn current(&self) -> bool {
         self.handle.thread().id() == thread::current().id()
     }
-    /// On return the worker has either exited or can no longer call the host.
-    fn stop(self) {
+    fn ended(&self) -> bool {
+        self.phase.load(Acquire) == ENDED
+    }
+    /// On return the worker has exited or can make no new calls to the host.
+    /// `grace` limits the wait for a startup or a reset request in progress.
+    /// The host may handle that request by waiting for the caller of stop().
+    fn stop(self, grace: u32) {
         let phase = self.phase.swap(CANCELLED, AcqRel);
         self.quit.signal();
         if phase == STARTING {
@@ -118,12 +123,15 @@ impl Worker {
         }
         let exited = !self.current()
             && (phase == ONLINE
-                || unsafe { WaitForSingleObject(self.handle.as_raw_handle(), GRACE_MS) } == 0);
+                || unsafe { WaitForSingleObject(self.handle.as_raw_handle(), grace) } == 0);
         if exited {
             let _ = self.handle.join();
         } else {
             pin_module();
-            STALLED.lock().unwrap().push(self.handle);
+            // An ended worker has already released the device.
+            if phase != ENDED {
+                STALLED.lock().unwrap().push(self.handle);
+            }
         }
     }
 }
@@ -208,7 +216,7 @@ impl Object {
 impl Drop for Object {
     fn drop(&mut self) {
         if let Some(worker) = self.state.get_mut().unwrap().worker.take() {
-            worker.stop();
+            worker.stop(GRACE_MS);
         }
         OBJECTS.fetch_sub(1, SeqCst);
     }
@@ -309,8 +317,12 @@ unsafe extern "system" fn error(p: Ptr, out: *mut u8) {
 unsafe extern "system" fn start(p: Ptr) -> i32 {
     let (ready, stats, notify) = {
         let mut s = object(p).state.lock().unwrap();
-        if s.worker.is_some() || s.stopping {
+        if s.stopping || s.worker.as_ref().is_some_and(|w| !w.ended()) {
             return INVALID;
+        }
+        // A failed stream needs no explicit stop before the next start.
+        if let Some(worker) = s.worker.take() {
+            worker.stop(0);
         }
         let Some(buf) = s.buffers.clone() else {
             return INVALID;
@@ -352,7 +364,7 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
     ready.wait(START_MS);
     if stats.status.load(Relaxed) != 0 {
         stats.fail(TIMEOUT);
-        stop(p);
+        halt(p, false, Some(&stats));
         return FAILED;
     }
     if stats.direct_out.load(Relaxed) != 0
@@ -367,20 +379,24 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
     }
     0
 }
-unsafe fn halt(p: Ptr, clear: bool) -> i32 {
+/// With `only`, leave a stream alone if the host has already replaced it.
+unsafe fn halt(p: Ptr, clear: bool, only: Option<&Arc<Stats>>) -> i32 {
     let d = object(p);
     let mut s = d.state.lock().unwrap();
     if s.stopping {
         return INVALID;
     }
+    if only.is_some_and(|stats| !Arc::ptr_eq(stats, &s.stats)) {
+        return 0;
+    }
     if let Some(worker) = s.worker.take() {
-        if worker.current() {
+        if worker.current() && !worker.ended() {
             s.worker = Some(worker);
             return INVALID;
         }
         s.stopping = true;
         drop(s);
-        worker.stop();
+        worker.stop(GRACE_MS);
         s = d.state.lock().unwrap();
         s.stopping = false;
     }
@@ -390,10 +406,10 @@ unsafe fn halt(p: Ptr, clear: bool) -> i32 {
     0
 }
 unsafe extern "system" fn stop(p: Ptr) -> i32 {
-    halt(p, false)
+    halt(p, false, None)
 }
 unsafe extern "system" fn dispose(p: Ptr) -> i32 {
-    halt(p, true)
+    halt(p, true, None)
 }
 unsafe extern "system" fn channels(p: Ptr, a: *mut i32, b: *mut i32) -> i32 {
     if a.is_null() || b.is_null() {

@@ -3,7 +3,7 @@ use crate::engine::{Event, BUSY, TIMEOUT};
 use crate::{asio::*, API};
 use std::{
     sync::{
-        atomic::{AtomicUsize, Ordering::*},
+        atomic::{AtomicBool, AtomicI32, AtomicPtr, AtomicUsize, Ordering::*},
         Arc, Mutex, MutexGuard,
     },
     thread::{self, JoinHandle},
@@ -58,6 +58,8 @@ unsafe extern "system" fn create(
 }
 /// While set, start() hangs like a stuck vendor driver.
 static GATE: Mutex<Option<Arc<Event>>> = Mutex::new(None);
+/// The next stream asks for a reset shortly after going online, as on USB removal.
+static FAULT: AtomicBool = AtomicBool::new(false);
 static ENTERED: AtomicUsize = AtomicUsize::new(0);
 unsafe extern "system" fn start(p: Ptr) -> i32 {
     ENTERED.fetch_add(1, SeqCst);
@@ -68,11 +70,19 @@ unsafe extern "system" fn start(p: Ptr) -> i32 {
     let d = device(p);
     let stop = d.stop.clone();
     let swap = { d.callbacks.swap }.unwrap();
+    let msg = { d.callbacks.msg }.unwrap();
+    let mut fault = FAULT.swap(false, SeqCst);
+    let begin = Instant::now();
     d.worker = Some(thread::spawn(move || {
         let mut half = 0;
         while !stop.wait(1) {
             swap(half, 1);
             half ^= 1;
+            // Past the 250 ms warm-up, so the failure hits a running stream.
+            if fault && begin.elapsed() > Duration::from_millis(600) {
+                fault = false;
+                msg(3, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            }
         }
     }));
     0
@@ -219,6 +229,129 @@ fn stop_interrupts_hung_start() {
         plays(p);
         assert_eq!((API.release)(p), 0);
         assert_eq!(crate::DllCanUnloadNow(), 0);
+    }
+}
+static HOST: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(std::ptr::null_mut());
+static RESETS: AtomicUsize = AtomicUsize::new(0);
+static RESULT: AtomicI32 = AtomicI32::new(0);
+/// Fail a running stream and wait until the host receives the reset request.
+unsafe fn fail_stream(msg: Message) -> Ptr {
+    RESETS.store(0, SeqCst);
+    RESULT.store(i32::MIN, SeqCst);
+    let p = open_host(&Callbacks {
+        swap: Some(count),
+        msg: Some(msg),
+        ..Default::default()
+    });
+    HOST.store(p, SeqCst);
+    FAULT.store(true, SeqCst);
+    assert_eq!((API.start)(p), 0);
+    until("reset request", || RESETS.load(SeqCst) == 1);
+    p
+}
+unsafe extern "system" fn restart_inside(code: i32, _: i32, _: Ptr, _: *mut f64) -> i32 {
+    if code != 3 {
+        return 0;
+    }
+    let p = HOST.load(SeqCst);
+    RESETS.fetch_add(1, SeqCst);
+    let mut failed = (API.stop)(p) | (API.dispose)(p);
+    let calls = CALLS.load(SeqCst);
+    let cb = Callbacks {
+        swap: Some(count),
+        msg: Some(restart_inside),
+        ..Default::default()
+    };
+    let mut b = stereo();
+    failed |= (API.create)(p, b.as_mut_ptr(), 2, 256, &cb);
+    failed |= (CALLS.load(SeqCst) != calls) as i32;
+    failed |= (API.start)(p);
+    RESULT.store(failed, SeqCst);
+    1
+}
+#[test]
+fn reset_restarts_from_callback() {
+    let _serial = serial();
+    unsafe {
+        let p = fail_stream(restart_inside);
+        until("handler returns", || RESULT.load(SeqCst) != i32::MIN);
+        assert_eq!(RESULT.load(SeqCst), 0);
+        let calls = CALLS.load(SeqCst);
+        until("stream runs", || CALLS.load(SeqCst) >= calls + 3);
+        assert_eq!(status(p), 0);
+        assert_eq!((API.stop)(p), 0);
+        silent();
+        plays(p);
+        assert_eq!(RESETS.load(SeqCst), 1);
+        assert_eq!((API.dispose)(p), 0);
+        assert_eq!((API.release)(p), 0);
+        until("module is free", || crate::DllCanUnloadNow() == 0);
+    }
+}
+unsafe extern "system" fn release_inside(code: i32, _: i32, _: Ptr, _: *mut f64) -> i32 {
+    if code == 3 {
+        let p = HOST.load(SeqCst);
+        RESULT.store((API.dispose)(p) | (API.release)(p) as i32, SeqCst);
+        RESETS.fetch_add(1, SeqCst);
+    }
+    1
+}
+#[test]
+fn reset_releases_driver_from_callback() {
+    let _serial = serial();
+    unsafe {
+        fail_stream(release_inside);
+        assert_eq!(RESULT.load(SeqCst), 0);
+        until("module is free", || crate::DllCanUnloadNow() == 0);
+        silent();
+    }
+}
+unsafe extern "system" fn defer(code: i32, _: i32, _: Ptr, _: *mut f64) -> i32 {
+    if code == 3 {
+        RESETS.fetch_add(1, SeqCst);
+    }
+    1
+}
+#[test]
+fn deferred_reset_restarts() {
+    let _serial = serial();
+    unsafe {
+        // The usual order: note the request, then recreate on another thread.
+        let p = fail_stream(defer);
+        assert!(status(p) < 0);
+        assert_eq!((API.stop)(p), 0);
+        assert_eq!((API.dispose)(p), 0);
+        assert_eq!((API.release)(p), 0);
+        // A host may also start again without an explicit stop.
+        let p = fail_stream(defer);
+        plays(p);
+        assert_eq!(RESETS.load(SeqCst), 1);
+        assert_eq!((API.release)(p), 0);
+        until("module is free", || crate::DllCanUnloadNow() == 0);
+    }
+}
+unsafe extern "system" fn wait_for_ui(code: i32, _: i32, _: Ptr, _: *mut f64) -> i32 {
+    if code == 3 {
+        RESETS.fetch_add(1, SeqCst);
+        // SendMessage to a UI thread that is itself inside stop().
+        until("UI thread leaves stop", || RESULT.load(SeqCst) != i32::MIN);
+    }
+    1
+}
+#[test]
+fn stop_does_not_deadlock_with_reset_handler() {
+    let _serial = serial();
+    unsafe {
+        let p = fail_stream(wait_for_ui);
+        let begin = Instant::now();
+        let stopped = (API.stop)(p);
+        RESULT.store(stopped, SeqCst);
+        assert_eq!(stopped, 0);
+        assert!(begin.elapsed() < Duration::from_secs(3));
+        assert!(!crate::device_busy());
+        plays(p);
+        assert_eq!((API.release)(p), 0);
+        until("module is free", || crate::DllCanUnloadNow() == 0);
     }
 }
 #[test]

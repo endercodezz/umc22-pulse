@@ -32,6 +32,9 @@ pub const ONLINE: u8 = 1;
 /// The owner stopped the worker. It must not enter the host again after this
 /// phase unless it was already ONLINE and the owner joins it.
 pub const CANCELLED: u8 = 2;
+/// The stream failed and released the device. The worker only delivers the
+/// reset request, so the host may stop, dispose and restart from inside it.
+pub const ENDED: u8 = 3;
 pub struct Event(pub Ptr);
 // Kernel events may be signalled and waited on by different threads.
 unsafe impl Sync for Event {}
@@ -302,6 +305,7 @@ impl Engine {
                 CoUninitialize();
                 result
             };
+            let failed = result.is_err();
             if let Err(code) = result {
                 if self.started {
                     self.stats.errors.fetch_add(1, Relaxed);
@@ -310,14 +314,21 @@ impl Engine {
                     self.stats.fail(code);
                 }
                 self.ready.signal();
-                if self.started {
-                    if let Some(msg) = self.buffers.cb.msg {
-                        msg(3, 0, null_mut(), null_mut());
-                    }
-                }
             }
             if !task.is_null() {
                 AvRevertMmThreadCharacteristics(task);
+            }
+            // Last step: the device is closed and this thread has no more work.
+            // A stop that wins this race makes the request unnecessary.
+            if failed
+                && self
+                    .phase
+                    .compare_exchange(ONLINE, ENDED, AcqRel, Acquire)
+                    .is_ok()
+            {
+                if let Some(msg) = self.buffers.cb.msg {
+                    msg(3, 0, null_mut(), null_mut());
+                }
             }
         }
     }
